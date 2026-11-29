@@ -101,6 +101,8 @@ opener = { version = "0.8", features = ["reveal"] }
 # Windows. See packaging/windows/README.md.
 [patch.crates-io]
 gpui = { path = "vendor/gpui" }
+block = { path = "vendor/block" }
+proc-macro-error2 = { path = "vendor/proc-macro-error2" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc = "0.2"

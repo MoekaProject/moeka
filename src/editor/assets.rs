@@ -43,6 +43,7 @@ pub(crate) const MENU_FOLD_SVG_PATH: &str = "assets/icons/menu/fold.svg";
 pub(crate) const MENU_EXPAND_SVG_PATH: &str = "assets/icons/menu/expand.svg";
 pub(crate) const SEARCH2_SVG_PATH: &str = "assets/icons/workspace/search-assistant.svg";
 pub(crate) const PREVIEW_FULLSCREEN_SVG_PATH: &str = "assets/icons/preview/fullscreen.svg";
+pub(crate) const PREVIEW_FIT_WIDTH_SVG_PATH: &str = "assets/icons/preview/fit-width.svg";
 pub(crate) const PREVIEW_FULLSCREEN_EXIT_SVG_PATH: &str =
     "assets/icons/preview/fullscreen-exit.svg";
 pub(crate) const PREVIEW_COPY_SVG_PATH: &str = "assets/icons/preview/restore.svg";

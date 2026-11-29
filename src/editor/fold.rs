@@ -418,6 +418,7 @@ pub(super) type FoldedAnchorOffsets = (
     Vec<(usize, usize)>,
     Vec<(usize, usize)>,
     Vec<(usize, usize)>,
+    Vec<(usize, usize)>,
 );
 
 fn remap_fold_end(offset: usize, range: &Range<usize>, inserted_len: usize) -> usize {
@@ -1488,6 +1489,10 @@ impl EditorView {
                 .iter()
                 .map(|(&line, &end)| (line, end))
                 .collect(),
+            self.fit_width_image_previews
+                .iter()
+                .map(|&line| (line, self.buffer.line_start(line)))
+                .collect(),
         )
     }
 
@@ -1522,6 +1527,16 @@ impl EditorView {
             .collect();
         self.folded_image_previews = anchors
             .1
+            .into_iter()
+            .filter_map(|(_, offset)| edits.anchor(offset))
+            .map(|offset| {
+                self.buffer
+                    .offset_to_line_col(offset.min(self.buffer.len()))
+                    .0
+            })
+            .collect();
+        self.fit_width_image_previews = anchors
+            .3
             .into_iter()
             .filter_map(|(_, offset)| edits.anchor(offset))
             .map(|offset| {
@@ -1582,6 +1597,12 @@ impl EditorView {
             .filter_map(|(_, offset)| remap(offset, false))
             .map(|offset| self.buffer.offset_to_line_col(offset).0)
             .collect();
+        self.fit_width_image_previews = anchors
+            .3
+            .into_iter()
+            .filter_map(|(_, offset)| remap(offset, false))
+            .map(|offset| self.buffer.offset_to_line_col(offset).0)
+            .collect();
     }
 
     pub(super) fn remap_folded_lines_after_transfer(
@@ -1613,6 +1634,13 @@ impl EditorView {
             .collect();
         self.folded_image_previews = transfer
             .folded_image_anchor_offsets
+            .iter()
+            .filter_map(|(anchor_line, offset)| {
+                remapped_fold_anchor_offset(*anchor_line, *offset, transfer, &self.buffer)
+            })
+            .collect();
+        self.fit_width_image_previews = transfer
+            .fit_width_image_anchor_offsets
             .iter()
             .filter_map(|(anchor_line, offset)| {
                 remapped_fold_anchor_offset(*anchor_line, *offset, transfer, &self.buffer)
@@ -1936,6 +1964,12 @@ impl EditorView {
                     .unwrap_or(line_count);
                 if end > start { Some(start..end) } else { None }
             }
+            BlockType::CodeBlock => bounded_code_fold_range_for_line(line_count, line, |row| {
+                self.decorations
+                    .get(row)
+                    .filter(|decoration| decoration.block_type == BlockType::CodeBlock)
+                    .map(|_| self.buffer.line_content(row))
+            }),
             _ => {
                 if self.active_tab_is_non_markdown_text() {
                     self.generic_code_fold_range_for_line(line)
@@ -2207,6 +2241,13 @@ impl EditorView {
         self.finish_fold_change(cx);
     }
 
+    pub(crate) fn toggle_image_fit_width(&mut self, line: usize, cx: &mut Context<Self>) {
+        if !self.fit_width_image_previews.remove(&line) {
+            self.fit_width_image_previews.insert(line);
+        }
+        self.finish_fold_change(cx);
+    }
+
     pub(crate) fn pick_image_for_line(&mut self, line: usize, cx: &mut Context<Self>) {
         if self.active_tab_is_read_only() {
             return;
@@ -2306,6 +2347,35 @@ mod tests {
         generic_code_fold_range_for_line_impl,
     };
     use crate::{buffer::Buffer, cursor::Cursor, markdown::parse_decorations};
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn markdown_code_block_can_fold_nested_rows_without_folding_the_fence(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::AppContext as _;
+
+        let editor = cx.update(|cx| {
+            cx.new(|cx| {
+                super::EditorView::new_with_mode(
+                    cx,
+                    true,
+                    false,
+                    Some("```rust\nfn main() {\n    run();\n}\nnext();\n```\nafter"),
+                    false,
+                )
+            })
+        });
+        editor.update(cx, |editor, cx| {
+            assert_eq!(editor.fold_range_for_line(1), Some(2..4));
+            assert_eq!(editor.fold_range_for_line(4), None);
+            editor.toggle_fold(1, cx);
+            assert_eq!(editor.fold_range_for_line(0), Some(1..6));
+            assert!(editor.folded_sections.contains(&1));
+            editor.toggle_fold(1, cx);
+            assert!(!editor.folded_sections.contains(&1));
+        });
+    }
 
     #[test]
     fn cursor_reveal_opens_nested_folds_and_their_anchor_but_not_siblings() {
@@ -2580,6 +2650,7 @@ mod tests {
             cached_lines: Vec::new(),
             folded_anchor_offsets: vec![(0, 0)],
             folded_image_anchor_offsets: Vec::new(),
+            fit_width_image_anchor_offsets: Vec::new(),
             start_line: 0,
             replaced_start_line: false,
             fold_line_swap: None,

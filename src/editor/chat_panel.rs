@@ -108,6 +108,7 @@ pub(crate) struct ChatTerminalSession {
     /// Dedicated agent/custom commands are meaningful long-running work even
     /// when their process is the PTY's direct child.
     warn_on_close: bool,
+    remote: bool,
 }
 
 struct ChatSaveDocument {
@@ -1323,6 +1324,35 @@ impl ChatAgentCli {
     }
 }
 
+fn remote_terminal_command(
+    destination: &str,
+    config_file: Option<&std::path::Path>,
+    root: &str,
+    agent_cli: ChatAgentCli,
+    custom_command_line: Option<&str>,
+) -> anyhow::Result<CommandBuilder> {
+    let options = moeka_ssh::SshOptions {
+        destination: destination.to_string(),
+        port: None,
+        config_file: config_file.map(Path::to_path_buf),
+    };
+    let ssh = options.terminal_command()?;
+    let mut command = CommandBuilder::new("ssh");
+    for argument in ssh.get_args() {
+        command.arg(argument);
+    }
+    let program = if let Some(line) = custom_command_line.filter(|line| !line.trim().is_empty()) {
+        line.to_string()
+    } else if agent_cli == ChatAgentCli::Terminal {
+        "exec \"${SHELL:-/bin/sh}\" -l".to_string()
+    } else {
+        format!("exec {}", agent_cli.command_name())
+    };
+    let script = format!("cd -- {} && {program}", moeka_ssh::quote_shell(root)?);
+    command.arg(format!("sh -c {}", moeka_ssh::quote_shell(&script)?));
+    Ok(command)
+}
+
 impl ChatTerminalSession {
     fn unavailable(message: impl Into<String>) -> Self {
         Self {
@@ -1337,6 +1367,7 @@ impl ChatTerminalSession {
             rows: CHAT_PANEL_DEFAULT_ROWS,
             cols: CHAT_PANEL_DEFAULT_COLS,
             warn_on_close: false,
+            remote: false,
         }
     }
 
@@ -1345,6 +1376,7 @@ impl ChatTerminalSession {
         agent_cli: ChatAgentCli,
         custom_command_line: Option<&str>,
         cursor_shape: TerminalCursorShape,
+        remote: Option<(String, Option<PathBuf>, String)>,
     ) -> anyhow::Result<Self> {
         anyhow::ensure!(
             crate::platform::capabilities::CHILD_PROCESSES,
@@ -1366,12 +1398,28 @@ impl ChatTerminalSession {
                 ChatAgentCli::Terminal => chat_terminal_default_shell_program(),
                 _ => agent_cli.command_name().to_string(),
             });
-        let initial_title = terminal_process_title(&cwd, &initial_process_name, &[]);
+        let initial_title = remote
+            .as_ref()
+            .map(|(destination, _, root)| format!("{root} - {destination}"))
+            .unwrap_or_else(|| terminal_process_title(&cwd, &initial_process_name, &[]));
         let shell_program = chat_terminal_default_shell_program();
-        let warn_on_close = agent_cli != ChatAgentCli::Terminal
+        let warn_on_close = remote.is_some()
+            || agent_cli != ChatAgentCli::Terminal
             || custom_command_line.is_some_and(|line| line.trim() != shell_program);
-        let mut command = agent_cli.build_command(custom_command_line);
-        command.cwd(cwd.clone());
+        let mut command = if let Some((destination, config_file, root)) = &remote {
+            remote_terminal_command(
+                destination,
+                config_file.as_deref(),
+                root,
+                agent_cli,
+                custom_command_line,
+            )?
+        } else {
+            agent_cli.build_command(custom_command_line)
+        };
+        if remote.is_none() {
+            command.cwd(cwd.clone());
+        }
         configure_chat_terminal_environment(&mut command);
 
         let child = pair.slave.spawn_command(command)?;
@@ -1422,7 +1470,7 @@ impl ChatTerminalSession {
             status: ChatTerminalStatus::Launching,
             snapshot: ChatTerminalSnapshot::default(),
             snapshot_generation: 0,
-            working_directory: Some(cwd),
+            working_directory: remote.is_none().then_some(cwd),
             dynamic_title: Some(initial_title),
             runtime: Some(ChatTerminalRuntime {
                 master: pair.master,
@@ -1445,6 +1493,7 @@ impl ChatTerminalSession {
             rows: CHAT_PANEL_DEFAULT_ROWS,
             cols: CHAT_PANEL_DEFAULT_COLS,
             warn_on_close,
+            remote: remote.is_some(),
         };
         session.refresh_snapshot();
         Ok(session)
@@ -1483,6 +1532,9 @@ impl ChatTerminalSession {
     }
 
     fn refresh_dynamic_title(&mut self) -> Option<String> {
+        if self.remote {
+            return None;
+        }
         let runtime = self.runtime.as_mut()?;
         if runtime.last_process_info_refresh.elapsed()
             < Duration::from_millis(TERMINAL_PROCESS_INFO_POLL_MS)
@@ -2659,7 +2711,16 @@ impl EditorView {
     }
 
     pub(crate) fn has_terminal_tabs(&self) -> bool {
-        self.all_tabs().any(|tab| tab.kind.is_terminal())
+        self.current_view_terminal_tabs().next().is_some()
+    }
+
+    fn current_view_terminal_tabs(&self) -> impl Iterator<Item = &OpenTab> {
+        self.all_tabs().filter(|tab| {
+            tab.kind.is_terminal()
+                && self
+                    .pane_id_for_tab(&tab.id)
+                    .is_some_and(|pane| self.pane_layout.contains(pane))
+        })
     }
 
     fn ensure_terminal_tab_state(&mut self, tab_id: &str, cx: &mut Context<Self>) {
@@ -2714,10 +2775,17 @@ impl EditorView {
         &mut self,
         agent_cli: ChatAgentCli,
         cx: &mut Context<Self>,
-    ) -> String {
+    ) -> Option<String> {
+        if self.remote_session_active() && self.remote_workspace.is_none() {
+            self.notify_error(
+                crate::i18n::remote_text(self.ui_language, "not_connected"),
+                cx,
+            );
+            return None;
+        }
         self.persist_active_tab_state();
         let instance_index = self
-            .all_tabs()
+            .current_view_terminal_tabs()
             .filter(|tab| tab.kind.terminal_agent() == Some(agent_cli))
             .count()
             + 1;
@@ -2731,15 +2799,30 @@ impl EditorView {
             agent_cli.localized_label(self.ui_language).to_string()
         };
         let tab_id = self.next_tab_identity();
+        let remote_workspace = if self.remote_session_active() {
+            self.remote_workspace.as_ref()
+        } else {
+            None
+        };
         let tab = OpenTab {
             id: tab_id.clone(),
             title,
             heading_title_cache: Default::default(),
             kind: TabKind::Terminal(agent_cli),
             path: None,
-            is_remote: false,
+            is_remote: remote_workspace.is_some(),
             remote_binding_lost: false,
-            remote: None,
+            remote: remote_workspace.map(|workspace| config_store::RemoteTabState {
+                peer_scope: workspace.peer_scope,
+                destination: workspace.destination.clone(),
+                config_file: workspace.config_file.clone(),
+                root: workspace.root.clone(),
+                resource: None,
+                revision: None,
+                save_uncertain: false,
+                pending_resource: None,
+                line_ending_crlf: false,
+            }),
             file_kind: None,
             editor_left_aligned: false,
             reading_mode: false,
@@ -2768,7 +2851,7 @@ impl EditorView {
         }
         self.scroll_tab_bar_to_end(cx);
         session_store::persist_session(self);
-        tab_id
+        Some(tab_id)
     }
 
     /// Opens a terminal tab in a new pane on the right side of the focused
@@ -2777,14 +2860,14 @@ impl EditorView {
         &mut self,
         agent_cli: ChatAgentCli,
         cx: &mut Context<Self>,
-    ) -> String {
+    ) -> Option<String> {
         let focused = self.focused_pane_id;
         let had_other_tabs = self.pane_tab_count(focused) > 0;
-        let tab_id = self.create_terminal_tab(agent_cli, cx);
+        let tab_id = self.create_terminal_tab(agent_cli, cx)?;
         if had_other_tabs {
             self.split_pane_with_tab(focused, SplitDirection::Right, &tab_id, cx);
         }
-        tab_id
+        Some(tab_id)
     }
 
     /// The chat/terminal toggle: opens a terminal tab in a right split when no
@@ -2796,8 +2879,7 @@ impl EditorView {
         }
 
         let terminal_ids: Vec<String> = self
-            .all_tabs()
-            .filter(|tab| tab.kind.is_terminal())
+            .current_view_terminal_tabs()
             .map(|tab| tab.id.clone())
             .collect();
         if terminal_ids.is_empty() {
@@ -2862,6 +2944,36 @@ impl EditorView {
     pub(super) fn add_resources_to_chat(
         &mut self,
         resources: Vec<moeka_fs::path::ResourcePath>,
+        cx: &mut Context<Self>,
+    ) {
+        self.add_resources_to_chat_with_location(resources, None, cx);
+    }
+
+    pub(super) fn add_remote_selection_to_chat(
+        &mut self,
+        resource: moeka_fs::path::ResourcePath,
+        range: Range<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let is_current = self.active_tab_index().is_some_and(|index| {
+            self.tabs[index]
+                .remote
+                .as_ref()
+                .and_then(|remote| remote.resource.as_ref())
+                == Some(&resource)
+        });
+        if !is_current {
+            self.notify_error(self.message(crate::i18n::MessageKey::ChatSourceChanged), cx);
+            return;
+        }
+        let location = Self::chat_selection_location(&self.buffer, range);
+        self.add_resources_to_chat_with_location(vec![resource], Some(location), cx);
+    }
+
+    fn add_resources_to_chat_with_location(
+        &mut self,
+        resources: Vec<moeka_fs::path::ResourcePath>,
+        location: Option<String>,
         cx: &mut Context<Self>,
     ) {
         use super::resource_transfer::{ResourceFilesystem, transfer};
@@ -2979,7 +3091,13 @@ impl EditorView {
                     }
                     let reference = paths
                         .iter()
-                        .map(|path| format!("@{} ", path.display()))
+                        .map(|path| {
+                            if let Some(location) = &location {
+                                format!("@{} {location} ", path.display())
+                            } else {
+                                format!("@{} ", path.display())
+                            }
+                        })
                         .collect::<String>();
                     editor.chat_resource_snapshots.push(directory);
                     editor.add_reference_to_terminal(reference, terminal, cx);
@@ -3022,19 +3140,24 @@ impl EditorView {
             return;
         }
         let reference_path = self.chat_reference_path(path);
-        let (start_line, start_col) = Self::chat_reference_position(&self.buffer, range.start);
-        let reference = if range.is_empty() {
-            format!("@{reference_path} L{start_line}:C{start_col} ")
-        } else {
-            let (end_line, end_col) =
-                Self::chat_reference_position(&self.buffer, range.end.saturating_sub(1));
-            format!("@{reference_path} L{start_line}:C{start_col}-L{end_line}:C{end_col} ")
-        };
+        let location = Self::chat_selection_location(&self.buffer, range);
+        let reference = format!("@{reference_path} {location} ");
         let guard = self
             .active_tab_id
             .clone()
             .map(|tab| (tab, self.buffer.text().to_string()));
         self.queue_chat_reference(vec![path.to_path_buf()], reference, guard, cx);
+    }
+
+    fn chat_selection_location(buffer: &crate::buffer::Buffer, range: Range<usize>) -> String {
+        let (start_line, start_col) = Self::chat_reference_position(buffer, range.start);
+        if range.is_empty() {
+            format!("L{start_line}:C{start_col}")
+        } else {
+            let (end_line, end_col) =
+                Self::chat_reference_position(buffer, range.end.saturating_sub(1));
+            format!("L{start_line}:C{start_col}-L{end_line}:C{end_col}")
+        }
     }
 
     fn chat_document_snapshot(&mut self, tab_id: &str) -> Option<(PathBuf, EditorSnapshot, bool)> {
@@ -3252,19 +3375,19 @@ impl EditorView {
     }
 
     fn chat_reference_terminal_id(&self) -> Option<String> {
+        let terminal_ids: Vec<String> = self
+            .current_view_terminal_tabs()
+            .map(|tab| tab.id.clone())
+            .collect();
         self.active_terminal_tab_id()
             .or_else(|| {
                 self.terminal_focus_history
                     .iter()
                     .rev()
-                    .find(|id| self.pane_id_for_tab(id).is_some())
+                    .find(|id| terminal_ids.contains(id))
                     .cloned()
             })
-            .or_else(|| {
-                self.all_tabs()
-                    .find(|tab| tab.kind.is_terminal())
-                    .map(|tab| tab.id.clone())
-            })
+            .or_else(|| terminal_ids.into_iter().next())
     }
 
     fn add_reference_to_terminal(
@@ -3273,11 +3396,14 @@ impl EditorView {
         target: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let tab_id = target
+        let Some(tab_id) = target
             .or_else(|| self.chat_reference_terminal_id())
-            .unwrap_or_else(|| {
+            .or_else(|| {
                 self.open_terminal_tab_in_right_split(self.app_settings.terminal_launch_cli(), cx)
-            });
+            })
+        else {
+            return;
+        };
 
         if let Some(pane_id) = self.pane_id_for_tab(&tab_id) {
             self.focus_pane(pane_id, cx);
@@ -3322,10 +3448,16 @@ impl EditorView {
     /// Lazily spawns the PTY session for a terminal tab (no-op when already
     /// running or when the tab is not a terminal tab).
     pub(crate) fn ensure_terminal_session(&mut self, tab_id: &str, cx: &mut Context<Self>) {
-        let Some(agent_cli) = self
+        let Some((agent_cli, remote_state, binding_lost)) = self
             .all_tabs()
             .find(|tab| tab.id == tab_id)
-            .and_then(|tab| tab.kind.terminal_agent())
+            .and_then(|tab| {
+                Some((
+                    tab.kind.terminal_agent()?,
+                    tab.remote.clone(),
+                    tab.remote_binding_lost,
+                ))
+            })
         else {
             return;
         };
@@ -3340,11 +3472,35 @@ impl EditorView {
         if let Some(session) = &state.session {
             // A changed prefetched PATH permits a retry without probing it on render.
             let retry = session.status == ChatTerminalStatus::MissingCommand
-                && state.launch_path.as_ref() != Some(&paths);
+                && state.launch_path.as_ref() != Some(&paths)
+                || remote_state.is_some()
+                    && matches!(session.status, ChatTerminalStatus::Unavailable(_));
             if !retry {
                 return;
             }
         }
+        let remote_target = if let Some(state) = remote_state {
+            let connected = !binding_lost
+                && self.remote_workspace.as_ref().is_some_and(|workspace| {
+                    workspace.destination == state.destination
+                        && workspace.root == state.root
+                        && !workspace.reconnecting
+                });
+            if !connected {
+                let message = crate::i18n::remote_text(self.ui_language, "not_connected");
+                if let Some(state) = self.terminal_tab_states.get_mut(tab_id) {
+                    state.session = Some(ChatTerminalSession::unavailable(message));
+                }
+                return;
+            }
+            Some((
+                state.destination,
+                state.config_file,
+                state.root.path.to_string(),
+            ))
+        } else {
+            None
+        };
         let Some(cwd) = self.chat_panel_working_directory() else {
             let message = self.message(crate::i18n::MessageKey::ChatNoWorkspace);
             if let Some(state) = self.terminal_tab_states.get_mut(tab_id) {
@@ -3370,15 +3526,18 @@ impl EditorView {
         cx.spawn(async move |this, cx| {
             let result =
                 crate::platform::fs_task::run_value("launch terminal", cwd.clone(), move || {
-                    anyhow::ensure!(
-                        agent_cli_command_exists(agent_cli),
-                        MissingAgentCommand(agent_cli)
-                    );
+                    if remote_target.is_none() {
+                        anyhow::ensure!(
+                            agent_cli_command_exists(agent_cli),
+                            MissingAgentCommand(agent_cli)
+                        );
+                    }
                     let mut session = ChatTerminalSession::launch(
                         cwd,
                         agent_cli,
                         custom_command_line.as_deref(),
                         cursor_shape,
+                        remote_target,
                     )?;
                     session.status = ChatTerminalStatus::Running;
                     Ok(PendingTerminalLaunch(Some(session)))
@@ -5272,6 +5431,70 @@ mod tests {
     }
 
     #[test]
+    fn remote_terminal_commands_keep_host_config_and_quote_workspace_root() {
+        let config = Path::new("/tmp/ssh config");
+        for agent in [ChatAgentCli::Terminal, ChatAgentCli::OpenAICodex] {
+            let command =
+                remote_terminal_command("dev-host", Some(config), "/work/a'b", agent, None)
+                    .unwrap();
+            let args = command
+                .get_argv()
+                .iter()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect::<Vec<_>>();
+            assert_eq!(args[0], "ssh");
+            assert!(args.contains(&"-tt".to_string()));
+            assert!(
+                args.windows(2)
+                    .any(|pair| pair == ["-F", "/tmp/ssh config"])
+            );
+            assert!(args.windows(2).any(|pair| pair == ["--", "dev-host"]));
+            let script = args.last().unwrap();
+            assert!(script.contains("cd -- "));
+            assert!(!script.contains("/work/a'b"));
+            assert!(script.contains("a") && script.contains("b"));
+            if agent == ChatAgentCli::Terminal {
+                assert!(script.contains("SHELL"));
+            } else {
+                assert!(script.contains(agent.command_name()));
+            }
+        }
+        assert!(
+            remote_terminal_command("-invalid", None, "/", ChatAgentCli::Terminal, None).is_err()
+        );
+    }
+
+    #[test]
+    fn remote_terminal_script_enters_workspace_with_shell_metacharacters() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("remote ' workspace");
+        moeka_fs::local::native::create_dir(&root).unwrap();
+        let command = remote_terminal_command(
+            "dev-host",
+            None,
+            root.to_str().unwrap(),
+            ChatAgentCli::Terminal,
+            Some("pwd"),
+        )
+        .unwrap();
+        let script = command.get_argv().last().unwrap().to_os_string();
+        let output = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(script)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            root.to_str().unwrap()
+        );
+    }
+
+    #[test]
     fn terminal_status_summary_only_reports_scrollback_away_from_bottom() {
         let mut summary = TerminalStatusSummary {
             agent: ChatAgentCli::Terminal,
@@ -5551,6 +5774,10 @@ mod tests {
         assert_eq!(
             EditorView::chat_reference_position(&buffer, inside_li),
             (2, 2)
+        );
+        assert_eq!(
+            EditorView::chat_selection_location(&buffer, 0..inside_li),
+            "L1:C1-L2:C2"
         );
     }
 

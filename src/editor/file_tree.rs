@@ -153,6 +153,35 @@ mod resource_menu_tests {
 
     #[cfg(feature = "gpui-test-support")]
     #[gpui::test]
+    fn revealing_unavailable_remote_resource_reports_error_without_changing_selection(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::AppContext as _;
+        let editor = cx
+            .update(|cx| cx.new(|cx| EditorView::new_with_mode(cx, true, false, Some(""), false)));
+        editor.update(cx, |editor, cx| {
+            let resource = ResourcePath {
+                filesystem: FilesystemId::Ssh([1; 32]),
+                path: moeka_fs::path::NativePath::unix_absolute("/notes/draft.md").unwrap(),
+            };
+            assert!(!editor.resource_connection_available(&resource));
+            let previous_root = editor.sidebar_root.clone();
+            let selected = PathBuf::from("selected.md");
+            editor.selected_sidebar_paths.insert(selected.clone());
+            editor.reveal_resource_in_tree(resource, cx);
+            assert_eq!(editor.sidebar_root, previous_root);
+            assert_eq!(editor.selected_sidebar_paths, HashSet::from([selected]));
+            assert!(!editor.remote_workspace_active);
+            assert!(editor.remote_workspace.is_none());
+            assert_eq!(
+                editor.notifications.last().unwrap().message,
+                crate::i18n::remote_text(editor.ui_language, "wrong_connection")
+            );
+        });
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
     fn file_list_shift_selection_uses_list_rows_when_tree_hides_files(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -1212,18 +1241,40 @@ impl EditorView {
         resource: ResourcePath,
         cx: &mut Context<Self>,
     ) {
-        self.activate_resource_workspace(&resource, cx);
         if let Ok(path) = resource.local_path() {
+            self.activate_resource_workspace(&resource, cx);
             self.locate_path_in_sidebar(path, cx);
+            return;
+        }
+        if !self.resource_connection_available(&resource)
+            || !self.focus_remote_workspace_for_resource(&resource, cx)
+        {
+            self.notify_error(
+                crate::i18n::remote_text(self.ui_language, "wrong_connection"),
+                cx,
+            );
             return;
         }
         let Some(root) = self
             .remote_workspace
             .as_ref()
+            .filter(|workspace| {
+                resource_is_within(&resource, &workspace.root)
+                    && !workspace.filesystem.is_closed()
+                    && !workspace.background_filesystem.is_closed()
+                    && !workspace.reconnecting
+            })
             .map(|workspace| workspace.root.clone())
         else {
+            self.notify_error(
+                crate::i18n::remote_text(self.ui_language, "wrong_connection"),
+                cx,
+            );
             return;
         };
+        if !self.remote_session_active() {
+            self.activate_remote_workspace(cx);
+        }
         let mut parent = resource.parent();
         while let Some(path) = parent {
             if !resource_is_within(&path, &root) {

@@ -800,6 +800,21 @@ fn remote_state_matches_workspace(
     state.destination == destination && &state.root == root
 }
 
+pub(super) fn remote_link_source(
+    state: &config_store::RemoteTabState,
+    binding_lost: bool,
+    destination: &str,
+    root: &ResourcePath,
+) -> Option<ResourcePath> {
+    if binding_lost || !remote_state_matches_workspace(state, destination, root) {
+        return None;
+    }
+    state
+        .resource
+        .clone()
+        .or_else(|| root.join_child(".moeka-root-reference").ok())
+}
+
 fn pending_remote_save(
     state: &config_store::RemoteTabState,
     resource: &ResourcePath,
@@ -1144,22 +1159,44 @@ impl EditorView {
             return;
         };
         let tab = &self.tabs[index];
-        let Some(source) = tab.remote.as_ref().and_then(|state| state.resource.clone()) else {
+        let Some(workspace) = self.remote_workspace.as_ref() else {
             self.notify_error(
                 crate::i18n::remote_text(self.ui_language, "remote_binding_lost"),
                 cx,
             );
             return;
         };
-        let Some(workspace) = self.remote_workspace.as_ref().filter(|workspace| {
-            !tab.remote_binding_lost && workspace.filesystem.identity() == &source.filesystem
-        }) else {
+        let Some(source) = tab
+            .remote
+            .as_ref()
+            .and_then(|state| {
+                remote_link_source(
+                    state,
+                    tab.remote_binding_lost,
+                    &workspace.destination,
+                    &workspace.root,
+                )
+            })
+            .filter(|source| workspace.filesystem.identity() == &source.filesystem)
+        else {
             self.notify_error(
                 crate::i18n::remote_text(self.ui_language, "remote_binding_lost"),
                 cx,
             );
             return;
         };
+        if raw.is_none()
+            && tab
+                .remote
+                .as_ref()
+                .is_none_or(|state| state.resource.is_none())
+        {
+            self.notify_error(
+                crate::i18n::remote_text(self.ui_language, "remote_binding_lost"),
+                cx,
+            );
+            return;
+        }
         let filesystem = workspace.filesystem.clone();
         let root = workspace.root.clone();
         let generation = self.remote_generation;
@@ -1262,22 +1299,36 @@ impl EditorView {
             return;
         };
         let tab = &self.tabs[index];
-        let Some(source) = tab.remote.as_ref().and_then(|state| state.resource.clone()) else {
+        let Some(workspace) = self.remote_workspace.as_ref() else {
             self.notify_error(
                 crate::i18n::remote_text(self.ui_language, "remote_binding_lost"),
                 cx,
             );
             return;
         };
-        let Some(workspace) = self.remote_workspace.as_ref().filter(|workspace| {
-            !tab.remote_binding_lost && workspace.filesystem.identity() == &source.filesystem
-        }) else {
+        let Some(source) = tab
+            .remote
+            .as_ref()
+            .and_then(|state| {
+                remote_link_source(
+                    state,
+                    tab.remote_binding_lost,
+                    &workspace.destination,
+                    &workspace.root,
+                )
+            })
+            .filter(|source| workspace.filesystem.identity() == &source.filesystem)
+        else {
             self.notify_error(
                 crate::i18n::remote_text(self.ui_language, "remote_binding_lost"),
                 cx,
             );
             return;
         };
+        let saved_source = tab
+            .remote
+            .as_ref()
+            .and_then(|state| state.resource.as_ref());
         let policy = self.app_settings.attachment_policy();
         if matches!(
             policy.location,
@@ -1299,12 +1350,15 @@ impl EditorView {
         };
         let Some(mut directory) = base else { return };
         let folder = if let Some(template) = policy.folder_template.as_deref() {
-            let filename = source.path.file_name().and_then(|name| match name {
-                NativePath::Unix(name) => String::from_utf8(name).ok(),
-                _ => None,
-            });
-            let dirname = source
-                .parent()
+            let filename = saved_source
+                .and_then(|source| source.path.file_name())
+                .and_then(|name| match name {
+                    NativePath::Unix(name) => String::from_utf8(name).ok(),
+                    _ => None,
+                });
+            let dirname = saved_source
+                .and_then(ResourcePath::parent)
+                .or_else(|| Some(workspace.root.clone()))
                 .and_then(|path| path.path.file_name())
                 .and_then(|name| match name {
                     NativePath::Unix(name) => String::from_utf8(name).ok(),
@@ -8605,6 +8659,75 @@ mod tests {
             remote_relative_resource(&source.join_child("doc.md").unwrap(), "../img%20a.png")
                 .unwrap(),
             root.join_child("img a.png").unwrap()
+        );
+    }
+
+    #[test]
+    fn remote_scratch_links_use_connected_root_without_rebinding_other_workspaces() {
+        let root = ResourcePath {
+            filesystem: FilesystemId::Ssh([5; 32]),
+            path: NativePath::unix_absolute("/work").unwrap(),
+        };
+        let state = config_store::RemoteTabState {
+            peer_scope: None,
+            destination: "host".into(),
+            config_file: None,
+            root: root.clone(),
+            resource: None,
+            revision: None,
+            save_uncertain: false,
+            pending_resource: None,
+            line_ending_crlf: false,
+        };
+        let source = remote_link_source(&state, false, "host", &root).unwrap();
+        let image = root
+            .join_child("images")
+            .unwrap()
+            .join_child("a b.png")
+            .unwrap();
+        assert_eq!(
+            remote_relative_resource(&source, "images/a%20b.png").unwrap(),
+            image
+        );
+        assert_eq!(
+            remote_relative_link(&source, &image).as_deref(),
+            Some("images/a b.png")
+        );
+        assert!(remote_link_source(&state, true, "host", &root).is_none());
+        assert!(remote_link_source(&state, false, "other-host", &root).is_none());
+        assert!(
+            remote_link_source(
+                &state,
+                false,
+                "host",
+                &root.with_path(NativePath::unix_absolute("/other").unwrap())
+            )
+            .is_none()
+        );
+        assert!(
+            remote_link_source(
+                &state,
+                false,
+                "host",
+                &ResourcePath {
+                    filesystem: FilesystemId::Ssh([6; 32]),
+                    path: root.path.clone(),
+                }
+            )
+            .is_none()
+        );
+        let saved = config_store::RemoteTabState {
+            resource: Some(
+                root.join_child("notes")
+                    .unwrap()
+                    .join_child("doc.md")
+                    .unwrap(),
+            ),
+            ..state
+        };
+        assert_eq!(
+            remote_link_source(&saved, false, "host", &root),
+            saved.resource
         );
     }
 

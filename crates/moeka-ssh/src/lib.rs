@@ -62,6 +62,14 @@ pub struct SshOptions {
 
 impl SshOptions {
     pub fn command(&self) -> io::Result<Command> {
+        self.command_with_tty("-T")
+    }
+
+    pub fn terminal_command(&self) -> io::Result<Command> {
+        self.command_with_tty("-tt")
+    }
+
+    fn command_with_tty(&self, tty: &str) -> io::Result<Command> {
         if self.destination.is_empty()
             || self.destination.starts_with('-')
             || self
@@ -75,9 +83,17 @@ impl SshOptions {
                 "invalid SSH destination",
             ));
         }
+        if self.config_file.as_ref().is_some_and(|path| {
+            path.as_os_str().is_empty() || path.to_string_lossy().contains('\0')
+        }) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid SSH config path",
+            ));
+        }
         let mut command = Command::new("ssh");
         command.args([
-            "-T",
+            tty,
             "-o",
             "BatchMode=yes",
             "-o",
@@ -385,7 +401,8 @@ impl SshConnection {
     }
 }
 
-fn quote_shell(value: &str) -> io::Result<String> {
+/// Quote one argument for the SSH remote shell, rejecting NUL bytes.
+pub fn quote_shell(value: &str) -> io::Result<String> {
     if value.contains('\0') {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -526,6 +543,10 @@ mod tests {
         assert!(args.contains(&"StrictHostKeyChecking=yes".into()));
         assert!(args.contains(&"BatchMode=yes".into()));
         assert_eq!(quote_shell("a'b").unwrap(), "'a'\\''b'");
+        assert_eq!(
+            quote_shell("bad\0path").unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
         assert!(args.contains(&"config with spaces".into()));
         assert!(args.windows(2).any(|args| args == ["-p", "2222"]));
         assert!(
@@ -535,6 +556,73 @@ mod tests {
             }
             .command()
             .is_err()
+        );
+    }
+
+    #[test]
+    fn terminal_command_reuses_ssh_options_with_forced_tty() {
+        let options = SshOptions {
+            destination: "user@host".into(),
+            port: Some(2222),
+            config_file: Some("config with spaces".into()),
+        };
+        let command = options.terminal_command().unwrap();
+        assert_eq!(command.get_program(), "ssh");
+        let args: Vec<_> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "-tt",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "StrictHostKeyChecking=yes",
+                "-o",
+                "ConnectTimeout=10",
+                "-o",
+                "ConnectionAttempts=1",
+                "-p",
+                "2222",
+                "-F",
+                "config with spaces",
+                "--",
+                "user@host",
+            ]
+        );
+        let bootstrap_args: Vec<_> = options
+            .command()
+            .unwrap()
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(bootstrap_args[0], "-T");
+        assert_eq!(&bootstrap_args[1..], &args[1..]);
+    }
+
+    #[test]
+    fn terminal_command_rejects_invalid_destination_and_config_path() {
+        let mut options = SshOptions {
+            destination: "-oProxyCommand=bad".into(),
+            port: None,
+            config_file: None,
+        };
+        assert_eq!(
+            options.terminal_command().unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        options.destination = "user@host".into();
+        options.config_file = Some("".into());
+        assert_eq!(
+            options.terminal_command().unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        options.config_file = Some("config\0invalid".into());
+        assert_eq!(
+            options.terminal_command().unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
         );
     }
 

@@ -1163,6 +1163,21 @@ impl EditorView {
             }
 
             if let Some(line_idx) = self
+                .image_preview_fit_width_areas
+                .iter()
+                .find(|(bounds, _)| bounds.contains(&event.position))
+                .map(|(_, line)| *line)
+            {
+                self.toggle_image_fit_width(line_idx, cx);
+                self.clear_wrap_boundary_affinity();
+                self.is_selecting = false;
+                self.selection_drag_position = None;
+                self.image_drag_state = None;
+                cx.notify();
+                return;
+            }
+
+            if let Some(line_idx) = self
                 .image_preview_zoom_areas
                 .iter()
                 .find(|(bounds, _)| bounds.contains(&event.position))
@@ -2784,6 +2799,11 @@ impl EditorView {
             .image_click_areas
             .iter()
             .find(|(bounds, _)| bounds.contains(&event.position))
+            .or_else(|| {
+                self.image_preview_fit_width_areas
+                    .iter()
+                    .find(|(bounds, _)| bounds.contains(&event.position))
+            })
             .map(|(_, line)| *line);
         if hovering_image_preview != self.hovering_image_preview_line {
             self.hovering_image_preview_line = hovering_image_preview;
@@ -2897,7 +2917,10 @@ impl EditorView {
             self.gutter_icon_column_left(pane_left),
             self.gutter_icon_column_width(),
             fold_hit_padding,
-        );
+        ) || self
+            .code_block_fold_hover_areas
+            .iter()
+            .any(|bounds| bounds.contains(&event.position));
         if hovering_gutter_fold_area != self.hovering_gutter_fold_area {
             self.hovering_gutter_fold_area = hovering_gutter_fold_area;
             self.sync_gutter_fold_reveal(cx);
@@ -5670,6 +5693,91 @@ mod tests {
             Arc::new(gpui::RenderImage::new([image::Frame::new(
                 image::RgbaImage::new(8, 4),
             )]))
+        }
+
+        #[gpui::test]
+        fn image_fit_width_button_only_resizes_its_own_preview(cx: &mut gpui::TestAppContext) {
+            let editor = cx.update(|cx| {
+                cx.new(|cx| {
+                    let mut editor = EditorView::new_with_mode(
+                        cx,
+                        true,
+                        false,
+                        Some("![first](one.png)\n\n![second](two.png)"),
+                        false,
+                    );
+                    let image = Arc::new(gpui::RenderImage::new([image::Frame::new(
+                        image::RgbaImage::new(120, 60),
+                    )]));
+                    for key in editor
+                        .decorations
+                        .iter()
+                        .filter_map(|decoration| decoration.image_path.clone())
+                    {
+                        editor.image_cache.insert(key, Some(image.clone()));
+                    }
+                    editor.cursor.offset = 0;
+                    editor.cursor.anchor = 0;
+                    editor
+                })
+            });
+            let (_, cx) = cx.add_window_view(|_, cx| PaintedEditor {
+                editor: editor.clone(),
+                caret: Default::default(),
+                _observer: cx.observe(&editor, |_, _, cx| cx.notify()),
+            });
+            let (button, first_width, second_width) = cx.update(|_, cx| {
+                let editor = editor.read(cx);
+                let first = editor.image_click_areas[0].0;
+                let second = editor.image_click_areas[1].0;
+                let (fit_button, line) = editor.image_preview_fit_width_areas[0];
+                let (fullscreen_button, _) = editor.image_preview_zoom_areas[0];
+                assert_eq!(line, editor.image_click_areas[0].1);
+                assert!(fit_button.right() < fullscreen_button.left());
+                assert!(first.size.width < px(editor.last_text_width));
+                (fit_button.center(), first.size.width, second.size.width)
+            });
+            cx.simulate_event(MouseDownEvent {
+                button: MouseButton::Left,
+                position: button,
+                click_count: 1,
+                ..Default::default()
+            });
+            cx.simulate_event(MouseUpEvent {
+                button: MouseButton::Left,
+                position: button,
+                click_count: 1,
+                ..Default::default()
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let editor = editor.read(cx);
+                assert_eq!(
+                    editor.image_click_areas[0].0.size.width,
+                    px(editor.last_text_width)
+                );
+                assert_eq!(editor.image_click_areas[1].0.size.width, second_width);
+                assert!(editor.image_click_areas[0].0.size.width > first_width);
+            });
+            let button =
+                cx.update(|_, cx| editor.read(cx).image_preview_fit_width_areas[0].0.center());
+            cx.simulate_event(MouseDownEvent {
+                button: MouseButton::Left,
+                position: button,
+                click_count: 1,
+                ..Default::default()
+            });
+            cx.simulate_event(MouseUpEvent {
+                button: MouseButton::Left,
+                position: button,
+                click_count: 1,
+                ..Default::default()
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let editor = editor.read(cx);
+                assert_eq!(editor.image_click_areas[0].0.size.width, first_width);
+            });
         }
 
         fn check_painted_double_click(

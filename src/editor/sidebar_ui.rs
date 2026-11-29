@@ -35,7 +35,25 @@ impl EditorView {
         position: gpui::Point<gpui::Pixels>,
         cx: &mut Context<Self>,
     ) {
-        self.open_sidebar_root_menu(position, ContextMenuKind::SidebarSort, true, cx);
+        self.open_sidebar_root_menu(
+            position,
+            ContextMenuKind::SidebarSort { file_list: false },
+            true,
+            cx,
+        );
+    }
+
+    pub(crate) fn open_file_list_sort_menu(
+        &mut self,
+        position: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_sidebar_root_menu(
+            position,
+            ContextMenuKind::SidebarSort { file_list: true },
+            true,
+            cx,
+        );
     }
 
     pub(crate) fn open_sidebar_create_menu(

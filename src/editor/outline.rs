@@ -680,6 +680,7 @@ fn outline_active_and_collapsed_anchors_follow_inserted_and_deleted_rows() {
         cached_lines: Vec::new(),
         folded_anchor_offsets: Vec::new(),
         folded_image_anchor_offsets: Vec::new(),
+        fit_width_image_anchor_offsets: Vec::new(),
         start_line: 0,
         replaced_start_line: false,
         fold_line_swap: None,

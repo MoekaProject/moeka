@@ -88,8 +88,7 @@ impl Drop for ExportPermit {
     }
 }
 
-/// Export at the configured content width, independent of pane size and zoom.
-/// Pages grow with that width instead of squeezing the content into fixed A4.
+/// Pages grow with the content width instead of squeezing it into fixed A4.
 #[derive(Clone, Copy, Debug)]
 struct ExportLayout {
     content_width_px: f64,
@@ -104,6 +103,10 @@ impl ExportLayout {
         } else {
             AppSettings::default().effective_editor_content_width()
         });
+        Self::from_content_width(content_width_px)
+    }
+
+    fn from_content_width(content_width_px: f64) -> Self {
         let page_width_px = content_width_px + 2.0 * EXPORT_PAGE_MARGIN_PX;
         Self {
             content_width_px,
@@ -1114,6 +1117,72 @@ fn build_html_document_with_font_families(
 }
 
 impl EditorView {
+    pub(super) fn export_tab(
+        &mut self,
+        tab_id: &str,
+        format: ExportFormat,
+        target: ExportTarget,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.all_tabs().find(|tab| tab.id == tab_id) else {
+            self.notify_error(self.t(crate::i18n::TextKey::Unavailable).to_string(), cx);
+            return;
+        };
+        if tab.kind != TabKind::Editor
+            || !tab
+                .file_kind
+                .as_ref()
+                .is_some_and(FileKind::supports_text_buffer)
+        {
+            self.notify_error(
+                crate::i18n::menu_command_label(self.ui_language, "requires_text"),
+                cx,
+            );
+            return;
+        }
+        let resource = tab
+            .remote
+            .as_ref()
+            .and_then(|remote| remote.resource.clone())
+            .or_else(|| tab.path.as_deref().map(moeka_fs::path::ResourcePath::local));
+        if let Some(resource) = resource {
+            self.export_resource(resource, format, target, cx);
+        } else {
+            let text = if self.active_tab_id.as_deref() == Some(tab_id) {
+                self.buffer.text().to_string()
+            } else {
+                tab.snapshot.text.clone()
+            };
+            self.export_document_source(
+                None,
+                None,
+                text,
+                format,
+                target,
+                Some(tab_id.to_string()),
+                cx,
+            );
+        }
+    }
+
+    fn export_layout_for_document(
+        &self,
+        format: ExportFormat,
+        source_is_active: bool,
+        text: &str,
+    ) -> ExportLayout {
+        if matches!(format, ExportFormat::Pdf | ExportFormat::Png)
+            && source_is_active
+            && self.buffer.text() == text
+            && self.last_text_width.is_finite()
+            && self.last_text_width > 0.0
+        {
+            ExportLayout::from_content_width(f64::from(self.last_text_width))
+        } else {
+            ExportLayout::from_settings(&self.app_settings)
+        }
+    }
+
     fn export_default_name_for_path(&self, source_path: Option<&Path>, extension: &str) -> String {
         let title = source_path
             .as_deref()
@@ -1172,7 +1241,7 @@ impl EditorView {
             workspace.root.clone(),
         );
         if let Some((_, text)) = self.resource_text_snapshot(&resource) {
-            self.export_document_source(None, Some(source), text, format, target, cx);
+            self.export_document_source(None, Some(source), text, format, target, None, cx);
             return;
         }
         cx.spawn(async move |this, cx| {
@@ -1196,9 +1265,15 @@ impl EditorView {
                     return;
                 }
                 match result {
-                    Ok(text) => {
-                        editor.export_document_source(None, Some(source), text, format, target, cx)
-                    }
+                    Ok(text) => editor.export_document_source(
+                        None,
+                        Some(source),
+                        text,
+                        format,
+                        target,
+                        None,
+                        cx,
+                    ),
                     Err(error) => editor.notify_error(format!("{}: {error}", resource.path), cx),
                 }
             });
@@ -1242,7 +1317,7 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) {
         match result {
-            Ok(text) => self.export_document(Some(path), text, format, target, cx),
+            Ok(text) => self.export_document(Some(path), text, format, target, None, cx),
             Err(error) => self.notify_error(
                 format!("{}: {error}", self.t(crate::i18n::TextKey::ExportFailed)),
                 cx,
@@ -1261,6 +1336,7 @@ impl EditorView {
             self.buffer.text().to_string(),
             format,
             target,
+            self.active_tab_id.clone(),
             cx,
         );
     }
@@ -1284,13 +1360,18 @@ impl EditorView {
         text: String,
         format: ExportFormat,
         target: ExportTarget,
+        tab_id: Option<String>,
         cx: &mut Context<Self>,
     ) {
         let remote_source = if source_file_path.is_none()
-            && self
-                .active_tab_index()
-                .is_some_and(|index| self.tabs[index].is_remote)
-        {
+            && self.active_tab_index().is_some_and(|index| {
+                self.tabs[index].is_remote
+                    && self.tabs[index]
+                        .remote
+                        .as_ref()
+                        .and_then(|remote| remote.resource.as_ref())
+                        .is_some()
+            }) {
             let tab = &self.tabs[self.active_tab_index().expect("active remote tab")];
             let source = self.remote_workspace.as_ref().and_then(|workspace| {
                 let resource = tab.remote.as_ref()?.resource.clone()?;
@@ -1315,7 +1396,15 @@ impl EditorView {
         } else {
             None
         };
-        self.export_document_source(source_file_path, remote_source, text, format, target, cx);
+        self.export_document_source(
+            source_file_path,
+            remote_source,
+            text,
+            format,
+            target,
+            tab_id,
+            cx,
+        );
     }
 
     fn export_document_source(
@@ -1325,6 +1414,7 @@ impl EditorView {
         text: String,
         format: ExportFormat,
         target: ExportTarget,
+        tab_id: Option<String>,
         cx: &mut Context<Self>,
     ) {
         let title = remote_source
@@ -1338,31 +1428,44 @@ impl EditorView {
                     .and_then(|name| name.to_str())
                     .map(str::to_string)
             })
+            .or_else(|| {
+                tab_id.as_ref().and_then(|id| {
+                    self.all_tabs()
+                        .find(|tab| tab.id == *id)
+                        .map(|tab| tab.title.clone())
+                })
+            })
             .unwrap_or_else(|| self.t(crate::i18n::TextKey::Untitled).to_string());
-        let default_name = if remote_source.is_some() {
-            let stem = Path::new(&title)
-                .file_stem()
-                .unwrap_or_default()
-                .to_string_lossy();
-            format!("{stem}.{}", format.extension())
-        } else {
-            self.export_default_name_for_path(source_file_path.as_deref(), format.extension())
-        };
-        let source_is_active = remote_source.as_ref().map_or(
-            self.current_file_path == source_file_path,
-            |(_, resource, _)| {
-                self.active_tab_index()
-                    .and_then(|index| self.tabs[index].remote.as_ref())
-                    .and_then(|remote| remote.resource.as_ref())
-                    == Some(resource)
+        let default_name =
+            if remote_source.is_some() || (tab_id.is_some() && source_file_path.is_none()) {
+                let stem = Path::new(&title)
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy();
+                format!("{stem}.{}", format.extension())
+            } else {
+                self.export_default_name_for_path(source_file_path.as_deref(), format.extension())
+            };
+        let source_is_active = tab_id.as_ref().map_or_else(
+            || {
+                remote_source.as_ref().map_or(
+                    source_file_path.is_some() && self.current_file_path == source_file_path,
+                    |(_, resource, _)| {
+                        self.active_tab_index()
+                            .and_then(|index| self.tabs[index].remote.as_ref())
+                            .and_then(|remote| remote.resource.as_ref())
+                            == Some(resource)
+                    },
+                )
             },
+            |id| self.active_tab_id.as_ref() == Some(id),
         );
         let feedback =
             (target == ExportTarget::Clipboard && source_is_active && self.buffer.text() == text)
                 .then(|| self.export_copy_identity(format));
         #[cfg(not(target_os = "macos"))]
         let ui_language = self.ui_language;
-        let layout = ExportLayout::from_settings(&self.app_settings);
+        let layout = self.export_layout_for_document(format, source_is_active, &text);
         let workspace_root = source_file_path
             .as_deref()
             .and_then(|path| self.workspace_for_document_path(path))
@@ -1779,6 +1882,44 @@ pub(crate) fn run_native_smoke_test(directory: PathBuf, cx: &mut gpui::App) {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn active_pdf_and_png_exports_use_visible_content_width(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext;
+        let editor = cx.update(|cx| {
+            cx.new(|cx| EditorView::new_with_mode(cx, true, false, Some("draft"), false))
+        });
+        editor.update(cx, |editor, _| {
+            editor.last_text_width = 412.5;
+            for format in [ExportFormat::Pdf, ExportFormat::Png] {
+                let layout = editor.export_layout_for_document(format, true, "draft");
+                assert_eq!(layout.content_width_px, 412.5);
+                assert_eq!(layout.page_width_px, 412.5 + 2.0 * EXPORT_PAGE_MARGIN_PX);
+                let html = build_html_document("Note", "body", None, layout);
+                assert!(html.contains("--export-content-width:412.5px;"));
+            }
+            for (format, is_active, text) in [
+                (ExportFormat::Pdf, false, "draft"),
+                (ExportFormat::Png, true, "another document"),
+                (ExportFormat::Html, true, "draft"),
+            ] {
+                assert_eq!(
+                    editor
+                        .export_layout_for_document(format, is_active, text)
+                        .content_width_px,
+                    700.0
+                );
+            }
+            editor.last_text_width = 220.0;
+            assert_eq!(
+                editor
+                    .export_layout_for_document(ExportFormat::Pdf, true, "draft")
+                    .content_width_px,
+                220.0
+            );
+        });
+    }
+
     #[test]
     fn busy_export_error_uses_the_interface_language_and_releases_the_permit() {
         use crate::i18n::{UiLanguage, runtime};
@@ -2064,7 +2205,7 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn composed_slices_use_the_configured_content_width() {
+    fn composed_slices_use_the_selected_content_width() {
         use super::cg_pdf::*;
         use core_graphics::geometry::{CGPoint, CGRect, CGSize};
         use objc::{class, msg_send, sel, sel_impl};
@@ -2087,9 +2228,7 @@ mod tests {
             }
         }
 
-        let mut settings = super::AppSettings::default();
-        settings.editor_content_width = 1200.0;
-        let layout = super::ExportLayout::from_settings(&settings);
+        let layout = super::ExportLayout::from_content_width(412.5);
         let composed = super::compose_pdf_pages(
             &[
                 slice_pdf(layout.content_width_px, 700.0),
@@ -2169,9 +2308,9 @@ mod tests {
 
     #[test]
     fn png_export_pixel_width_is_independent_of_backing_scale() {
-        let layout = super::ExportLayout::from_settings(&super::AppSettings::default());
+        let layout = super::ExportLayout::from_content_width(412.5);
         for scale in [1.0, 1.5, 2.0] {
-            assert_eq!(layout.png_snapshot_width_pt(scale) * scale, 1604.0);
+            assert_eq!(layout.png_snapshot_width_pt(scale) * scale, 1029.0);
         }
     }
 

@@ -1684,9 +1684,9 @@ fn terminal_tab(record: &TabSessionRecord, agent_cli: ChatAgentCli) -> OpenTab {
         heading_title_cache: Default::default(),
         kind: TabKind::Terminal(agent_cli),
         path: None,
-        is_remote: false,
-        remote_binding_lost: false,
-        remote: None,
+        is_remote: record.is_remote || record.remote.is_some(),
+        remote_binding_lost: record.is_remote || record.remote.is_some(),
+        remote: record.remote.clone(),
         file_kind: None,
         editor_left_aligned: false,
         reading_mode: false,
@@ -2556,6 +2556,48 @@ mod tests {
         let encoded = tab_to_record(&restored);
         assert_eq!(encoded.kind, "terminal");
         assert_eq!(encoded.agent_cli, record.agent_cli);
+    }
+
+    #[test]
+    fn remote_terminal_roundtrip_preserves_host_binding() {
+        use moeka_fs::path::{FilesystemId, NativePath, ResourcePath};
+        let root = ResourcePath {
+            filesystem: FilesystemId::Ssh([7; 32]),
+            path: NativePath::unix_absolute("/workspace").unwrap(),
+        };
+        let state = super::config_store::RemoteTabState {
+            peer_scope: Some([3; 32]),
+            destination: "dev-host".into(),
+            config_file: None,
+            root,
+            resource: None,
+            revision: None,
+            save_uncertain: false,
+            pending_resource: None,
+            line_ending_crlf: false,
+        };
+        let record = TabSessionRecord {
+            id: "remote-terminal".into(),
+            kind: "terminal".into(),
+            title: "Terminal".into(),
+            path: None,
+            is_remote: true,
+            remote: Some(state.clone()),
+            file_kind: None,
+            agent_cli: Some(serialize_agent_cli(ChatAgentCli::Terminal)),
+            is_preview: false,
+            is_pinned: false,
+            view: TabViewState::default(),
+            recovery: TabRecoveryState::default(),
+            history: TabHistoryIndex::default(),
+        };
+        let restored = restore_tab_from_record(&record, UiLanguage::English).unwrap();
+        assert!(restored.is_remote && restored.remote_binding_lost);
+        assert_eq!(
+            restored.remote.as_ref().unwrap().destination,
+            state.destination
+        );
+        assert_eq!(tab_to_record(&restored).remote, record.remote);
     }
 
     #[test]

@@ -4355,6 +4355,7 @@ mod link_underline_tests {
     struct Snapshot {
         underlines: Vec<Bounds<Pixels>>,
         overlays: Vec<Bounds<Pixels>>,
+        fold_icons: Vec<(Bounds<Pixels>, Hsla)>,
     }
 
     struct EditorProbe {
@@ -4441,6 +4442,11 @@ mod link_underline_tests {
                     .inline_overlays
                     .iter()
                     .map(|(text, origin, height)| Bounds::new(*origin, size(text.width, *height)))
+                    .collect(),
+                fold_icons: result
+                    .gutter_fold_icons
+                    .iter()
+                    .map(|(bounds, _, color)| (*bounds, *color))
                     .collect(),
             };
             result
@@ -4727,6 +4733,205 @@ mod link_underline_tests {
                 });
             }
         }
+    }
+
+    #[gpui::test]
+    fn code_block_fold_icons_reveal_together_and_folded_icon_remains_visible(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let source =
+            "```rust\nfn main() {\n    run();\n}\nfn other() {\n    other();\n}\n```\nafter";
+        let editor = cx.update(|cx| {
+            cx.new(|cx| {
+                let mut editor = EditorView::new_with_mode(cx, true, false, Some(source), false);
+                editor.cursor = Cursor::new();
+                editor
+            })
+        });
+        let snapshot = Rc::new(RefCell::new(Snapshot::default()));
+        let (_, window_cx) = cx.add_window_view(|_, cx| EditorProbe {
+            _observer: cx.observe(&editor, |_, _, cx| cx.notify()),
+            editor: editor.clone(),
+            width: 480.0,
+            snapshot: snapshot.clone(),
+        });
+        window_cx.run_until_parked();
+        let (hit, other_hit, empty_row, before) = window_cx.update(|_, cx| {
+            let editor = editor.read(cx);
+            let hit = editor
+                .gutter_fold_areas
+                .iter()
+                .find(|(_, line, is_image)| *line == 1 && !is_image)
+                .expect("code block fold control")
+                .0;
+            let other_hit = editor
+                .gutter_fold_areas
+                .iter()
+                .find(|(_, line, is_image)| *line == 4 && !is_image)
+                .expect("second code block fold control")
+                .0;
+            let empty_row = editor
+                .code_block_fold_hover_areas
+                .iter()
+                .find(|bounds| bounds.top() >= hit.bottom() && bounds.bottom() <= other_hit.top())
+                .expect("code block row without a fold control")
+                .center();
+            assert!(f32::from(hit.left()) >= editor.last_editor_left + editor.padding_left());
+            let number_left = editor.last_editor_left
+                + editor.padding_left()
+                + editor.scaled(
+                    editor
+                        .styles
+                        .code_block
+                        .code_block_line_number_padding_left_px,
+                )
+                + editor.scaled(editor.styles.self_drawn.gutter_fold_icon_size_px + 4.0);
+            assert!(f32::from(hit.right()) < number_left);
+            assert!(
+                !snapshot
+                    .borrow()
+                    .fold_icons
+                    .iter()
+                    .any(|(bounds, _)| hit.contains(&bounds.center()))
+            );
+            (hit, other_hit, empty_row, editor.line_y_offset(4))
+        });
+        window_cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.on_mouse_move(
+                    &gpui::MouseMoveEvent {
+                        position: hit.center(),
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                );
+            })
+        });
+        window_cx.run_until_parked();
+        window_cx.update(|_, cx| {
+            let editor = editor.read(cx);
+            assert_eq!(editor.hovering_fold_line, Some(1));
+            let icon = snapshot
+                .borrow()
+                .fold_icons
+                .iter()
+                .find(|(bounds, color)| hit.contains(&bounds.center()) && color.a > 0.0)
+                .map(|(bounds, _)| *bounds)
+                .expect("hovered code fold icon");
+            assert!(
+                snapshot
+                    .borrow()
+                    .fold_icons
+                    .iter()
+                    .any(|(bounds, color)| other_hit.contains(&bounds.center()) && color.a > 0.0)
+            );
+            let expected_left = editor.last_editor_left
+                + editor.padding_left()
+                + editor.scaled(
+                    editor
+                        .styles
+                        .code_block
+                        .code_block_line_number_padding_left_px,
+                )
+                - editor.scaled(8.0);
+            assert!((f32::from(icon.left()) - expected_left).abs() <= 0.5);
+        });
+        window_cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.on_mouse_move(
+                    &gpui::MouseMoveEvent {
+                        position: empty_row,
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                );
+            })
+        });
+        window_cx.run_until_parked();
+        window_cx.update(|_, cx| {
+            let editor = editor.read(cx);
+            assert_eq!(editor.hovering_fold_line, None);
+            assert!(editor.hovering_gutter_fold_area);
+            assert!(
+                snapshot
+                    .borrow()
+                    .fold_icons
+                    .iter()
+                    .any(|(bounds, color)| other_hit.contains(&bounds.center()) && color.a > 0.0)
+            );
+        });
+        window_cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.on_mouse_move(
+                    &gpui::MouseMoveEvent {
+                        position: point(hit.right() + px(20.0), hit.center().y),
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                );
+            })
+        });
+        window_cx.run_until_parked();
+        window_cx.update(|_, cx| {
+            assert_eq!(editor.read(cx).hovering_fold_line, None);
+            assert!(
+                !snapshot
+                    .borrow()
+                    .fold_icons
+                    .iter()
+                    .any(|(bounds, _)| hit.contains(&bounds.center()))
+            );
+        });
+        window_cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.on_mouse_down(
+                    &gpui::MouseDownEvent {
+                        button: gpui::MouseButton::Left,
+                        position: hit.center(),
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                );
+            })
+        });
+        window_cx.run_until_parked();
+        window_cx.update(|_, cx| {
+            let editor = editor.read(cx);
+            assert!(editor.folded_sections.contains(&1));
+            assert!(editor.line_y_offset(4) < before);
+            assert_eq!(editor.buffer.text(), source);
+            assert!(!editor.folded_sections.contains(&0));
+            assert!(
+                snapshot
+                    .borrow()
+                    .fold_icons
+                    .iter()
+                    .any(|(bounds, color)| hit.contains(&bounds.center()) && color.a > 0.0)
+            );
+        });
+        window_cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.on_mouse_down(
+                    &gpui::MouseDownEvent {
+                        button: gpui::MouseButton::Left,
+                        position: hit.center(),
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                );
+            })
+        });
+        window_cx.run_until_parked();
+        window_cx.update(|_, cx| {
+            let editor = editor.read(cx);
+            assert!(!editor.folded_sections.contains(&1));
+            assert!((editor.line_y_offset(4) - before).abs() <= 0.5);
+        });
     }
 
     #[gpui::test]
@@ -6029,6 +6234,7 @@ impl EditorElement {
             GeneratedPreviewAction,
         )> = Vec::new();
         let mut image_preview_zoom_areas_local: Vec<(Bounds<Pixels>, usize)> = Vec::new();
+        let mut image_preview_fit_width_areas_local: Vec<(Bounds<Pixels>, usize)> = Vec::new();
         let mut display_info_updates: Vec<(usize, Option<LineDisplayInfo>)> =
             Vec::with_capacity(render_end_line.saturating_sub(render_start_line));
         let mut hr_lines: Vec<(f32, f32, f32, bool)> = Vec::new();
@@ -6055,6 +6261,7 @@ impl EditorElement {
         let mut image_edit_icons: Vec<(Bounds<Pixels>, usize, f32)> = Vec::new();
         let mut image_edit_hit_areas_local: Vec<(Bounds<Pixels>, usize)> = Vec::new();
         let mut gutter_fold_hit_areas_local: Vec<(Bounds<Pixels>, usize, bool)> = Vec::new();
+        let mut code_block_fold_hover_areas = Vec::new();
         let mut line_diff_areas_local: Vec<(Bounds<Pixels>, usize)> = Vec::new();
         let mut line_diff_restore_areas_local: Vec<(Bounds<Pixels>, usize)> = Vec::new();
         let line_diff_gutter_context = LineDiffGutterContext {
@@ -7989,6 +8196,11 @@ impl EditorElement {
             let code_block_group = (*block_type == BlockType::CodeBlock)
                 .then(|| code_block_group_range(line_idx))
                 .flatten();
+            let code_block_fold_width = if *block_type == BlockType::CodeBlock {
+                editor.scaled(editor.styles.self_drawn.gutter_fold_icon_size_px + 4.0)
+            } else {
+                0.0
+            };
             let code_block_line_number = code_block_group.and_then(|(group_start, group_end)| {
                 editor
                     .code_block_line_numbers_enabled(group_start)
@@ -8019,6 +8231,7 @@ impl EditorElement {
             let code_block_left_inset = quote_indent_px
                 + quote_inner_left_padding
                 + editor.scaled(editor.styles.code_block.code_block_text_padding_left_px)
+                + code_block_fold_width
                 + code_block_line_number_width;
             let (code_block_content_left, code_block_viewport_width, code_block_content_right) =
                 code_block_text_viewport_geometry(
@@ -8208,6 +8421,7 @@ impl EditorElement {
                             img_h,
                             text_width,
                             window_scale_factor,
+                            editor.fit_width_image_previews.contains(&line_idx),
                         );
                         display_h + image_gap_top + image_gap_bottom
                     } else {
@@ -8653,7 +8867,8 @@ impl EditorElement {
                                 .styles
                                 .code_block
                                 .code_block_line_number_padding_left_px,
-                        ),
+                        )
+                        + code_block_fold_width,
                     text_line_top,
                     line_height,
                     editor.scaled(gutter.gutter_line_number_vertical_offset_px),
@@ -10878,13 +11093,14 @@ impl EditorElement {
                                 img_h,
                                 text_width,
                                 window_scale_factor,
+                                editor.fit_width_image_previews.contains(&line_idx),
                             );
                             // Preview sits above the syntax text within the
                             // line box reserved by `image_extra_height`.
                             let img_top = text_line_top - image_extra_height + image_gap_top;
                             let img_left = editor_left
                                 + editor.padding_left()
-                                + ((text_width - display_w) / 2.0).max(0.0);
+                                + ((text_width - display_w) * 0.5).max(0.0);
                             let img_bounds = Bounds::new(
                                 point(px(img_left), px(img_top)),
                                 size(px(display_w), px(display_h)),
@@ -11177,6 +11393,7 @@ impl EditorElement {
                 let fi_size = editor.scaled(editor.styles.self_drawn.gutter_fold_icon_size_px);
                 let fi_hit_padding =
                     editor.scaled(editor.styles.self_drawn.gutter_fold_hit_padding_px);
+                let code_block_fold = *block_type == BlockType::CodeBlock;
                 let markdown_fold_left_padding = if matches!(block_type, BlockType::Heading(_)) {
                     editor.scaled(editor.styles.format_toolbar.line_format_heading_icon_gap_px)
                         * 0.5
@@ -11192,13 +11409,29 @@ impl EditorElement {
                     editor.scaled(editor.styles.self_drawn.format_trigger_gap_px),
                     editor.scaled(editor.styles.self_drawn.format_trigger_content_gap_px),
                 );
-                let fold_icon_expanded_x = if editor.editor_uses_code_gutter() {
+                let fold_icon_expanded_x = if code_block_fold {
+                    editor_left
+                        + editor.padding_left()
+                        + editor.scaled(
+                            editor
+                                .styles
+                                .code_block
+                                .code_block_line_number_padding_left_px,
+                        )
+                        - editor.scaled(8.0)
+                } else if editor.editor_uses_code_gutter() {
                     editor.gutter_icon_x(editor_left, fi_size)
                 } else {
                     format_icon_x
                         + format_icon_size
                         + editor.scaled(editor.styles.self_drawn.format_trigger_gap_px)
                 };
+                if code_block_fold {
+                    code_block_fold_hover_areas.push(Bounds::new(
+                        point(px(fold_icon_expanded_x - fi_hit_padding), px(line_top)),
+                        size(px(fi_size + fi_hit_padding), px(total_line_height)),
+                    ));
+                }
 
                 if fold_range.is_some() {
                     let is_folded = decoration
@@ -11210,7 +11443,10 @@ impl EditorElement {
                         })
                         || editor.folded_sections.contains(&fold_anchor);
                     let fold_icon_x = fold_icon_expanded_x;
-                    let is_hovered = if editor.editor_uses_code_gutter() {
+                    let is_hovered = if code_block_fold {
+                        editor.hovering_gutter_fold_area
+                            || editor.hovering_fold_line == Some(fold_anchor)
+                    } else if editor.editor_uses_code_gutter() {
                         editor.hovering_fold_line == Some(line_idx)
                             || gutter_fold_row_hovered(
                                 editor.hovering_gutter_fold_area,
@@ -11244,7 +11480,7 @@ impl EditorElement {
                     let fi_color = animated_fold_color(
                         editor,
                         line_idx,
-                        !editor.editor_uses_code_gutter(),
+                        !editor.editor_uses_code_gutter() && !code_block_fold,
                         is_folded,
                         resting_opacity,
                         is_hovered,
@@ -11267,7 +11503,12 @@ impl EditorElement {
                         ));
                     }
                     gutter_fold_hit_areas_local.push((
-                        if editor.editor_uses_code_gutter() {
+                        if code_block_fold {
+                            Bounds::new(
+                                point(px(fold_icon_x - fi_hit_padding), px(line_top)),
+                                size(px(fi_size + fi_hit_padding), px(total_line_height)),
+                            )
+                        } else if editor.editor_uses_code_gutter() {
                             Bounds::new(
                                 point(px(gutter_icon_column_left - fi_hit_padding), px(line_top)),
                                 size(
@@ -13297,66 +13538,78 @@ impl EditorElement {
                         .max(min_button_left)
                         .round();
                 let button_y = (target_top + preview_action_padding).round();
-                let zoom_bounds = Bounds::new(
-                    point(px(zoom_x), px(button_y)),
-                    size(px(zoom_button_width), px(button_height)),
-                );
-
-                image_preview_zoom_areas_local.push((zoom_bounds, *line_idx));
-                let hitbox = window.insert_hitbox(zoom_bounds, HitboxBehavior::Normal);
-                generated_preview_tooltips.push((
-                    hitbox.clone(),
-                    zoom_bounds,
-                    SharedString::from(crate::i18n::preview_action_label(
-                        editor.ui_language,
-                        "fullscreen",
-                    )),
-                ));
-                preview_zoom_hitboxes.push(hitbox);
-                let hovered = editor.hovering_image_preview_line == Some(*line_idx)
-                    && zoom_bounds.contains(&window.mouse_position());
-                let progress = crate::ui::motion::hover_progress(
-                    "image-fullscreen",
-                    zoom_bounds,
-                    hovered,
-                    window,
-                );
-                preview_zoom_buttons.push(CodeBlockCopyButtonPaint {
-                    quad: CodeBlockCopyButtonPaint::surface(
-                        zoom_bounds,
-                        Corners::all(preview_action_button_radius),
-                        gpui::interpolate_color(
-                            editor.styles.self_drawn.colors.code_block_copy_button_bg,
-                            editor
-                                .styles
-                                .self_drawn
-                                .colors
-                                .code_block_copy_button_hover_bg,
-                            progress,
-                        ),
-                        preview_action_border_width,
-                        preview_action_border_color,
+                let fit_x = zoom_x - preview_action_padding - zoom_button_width;
+                for (button_x, action, icon, active) in [
+                    (
+                        fit_x,
+                        "fit_width",
+                        PREVIEW_FIT_WIDTH_SVG_PATH,
+                        editor.fit_width_image_previews.contains(line_idx),
                     ),
-                    label: None,
-                    origin: point(px(zoom_x), px(button_y)),
-                    line_height: px(button_text_line_height),
-                    icon: Some((
-                        Bounds::new(
-                            point(
-                                px(zoom_x + (zoom_button_width - preview_action_icon_size) * 0.5),
-                                px(button_y + (button_height - preview_action_icon_size) * 0.5),
+                    (zoom_x, "fullscreen", PREVIEW_FULLSCREEN_SVG_PATH, false),
+                ] {
+                    let button_bounds = Bounds::new(
+                        point(px(button_x), px(button_y)),
+                        size(px(zoom_button_width), px(button_height)),
+                    );
+                    if action == "fit_width" {
+                        image_preview_fit_width_areas_local.push((button_bounds, *line_idx));
+                    } else {
+                        image_preview_zoom_areas_local.push((button_bounds, *line_idx));
+                    }
+                    let hitbox = window.insert_hitbox(button_bounds, HitboxBehavior::Normal);
+                    generated_preview_tooltips.push((
+                        hitbox.clone(),
+                        button_bounds,
+                        SharedString::from(crate::i18n::preview_action_label(
+                            editor.ui_language,
+                            action,
+                        )),
+                    ));
+                    preview_zoom_hitboxes.push(hitbox);
+                    let hovered = editor.hovering_image_preview_line == Some(*line_idx)
+                        && button_bounds.contains(&window.mouse_position());
+                    let progress = crate::ui::motion::hover_progress(
+                        if action == "fit_width" {
+                            "image-fit-width"
+                        } else {
+                            "image-fullscreen"
+                        },
+                        button_bounds,
+                        hovered,
+                        window,
+                    );
+                    let colors = &editor.styles.self_drawn.colors;
+                    preview_zoom_buttons.push(CodeBlockCopyButtonPaint {
+                        quad: CodeBlockCopyButtonPaint::surface(
+                            button_bounds,
+                            Corners::all(preview_action_button_radius),
+                            gpui::interpolate_color(
+                                colors.code_block_copy_button_bg,
+                                colors.code_block_copy_button_hover_bg,
+                                if active { 1.0 } else { progress },
                             ),
-                            size(px(preview_action_icon_size), px(preview_action_icon_size)),
+                            preview_action_border_width,
+                            preview_action_border_color,
                         ),
-                        PREVIEW_FULLSCREEN_SVG_PATH,
-                        editor
-                            .styles
-                            .self_drawn
-                            .colors
-                            .code_block_copy_button_text_color,
-                    )),
-                    trailing_labels: Vec::new(),
-                });
+                        label: None,
+                        origin: point(px(button_x), px(button_y)),
+                        line_height: px(button_text_line_height),
+                        icon: Some((
+                            Bounds::new(
+                                point(
+                                    px(button_x
+                                        + (zoom_button_width - preview_action_icon_size) * 0.5),
+                                    px(button_y + (button_height - preview_action_icon_size) * 0.5),
+                                ),
+                                size(px(preview_action_icon_size), px(preview_action_icon_size)),
+                            ),
+                            icon,
+                            colors.code_block_copy_button_text_color,
+                        )),
+                        trailing_labels: Vec::new(),
+                    });
+                }
             }
         }
 
@@ -13425,6 +13678,7 @@ impl EditorElement {
 
             editor.image_click_areas = image_hit_areas.clone();
             editor.image_preview_zoom_areas = image_preview_zoom_areas_local.clone();
+            editor.image_preview_fit_width_areas = image_preview_fit_width_areas_local.clone();
             editor.generated_preview_click_areas = generated_preview_hit_areas.clone();
             editor.generated_preview_image_areas = generated_preview_image_areas.clone();
             editor.generated_preview_zoom_areas = generated_preview_zoom_areas_local.clone();
@@ -13447,6 +13701,7 @@ impl EditorElement {
             editor.table_row_border_segments = table_row_handle_areas_local.clone();
             editor.table_boundary_caret_areas = table_boundary_caret_areas_local.clone();
             editor.gutter_fold_areas = gutter_fold_hit_areas_local.clone();
+            editor.code_block_fold_hover_areas = code_block_fold_hover_areas;
             editor.line_diff_areas = line_diff_areas_local.clone();
             editor.line_diff_restore_areas = line_diff_restore_areas_local.clone();
             editor.line_diff_selection_layouts = line_diff_selection_layouts.clone();

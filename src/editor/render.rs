@@ -1,7 +1,7 @@
 use gpui::{
     AnyElement, Bounds, Corners, CursorStyle, ExternalPaths, HitboxBehavior, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render, SharedString, Window, canvas, deferred,
-    div, img, prelude::*, px, quad,
+    div, img, prelude::*, px, quad, svg,
 };
 #[cfg(target_os = "linux")]
 use gpui::{BoxShadow, Decorations, Hsla, Point, ResizeEdge, Size, Tiling, transparent_black};
@@ -132,6 +132,77 @@ mod tests {
                 editor.update(cx, |editor, cx| editor.close_context_menu_immediately(cx))
             });
         }
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn empty_workspace_add_folder_button_opens_local_and_ssh_menu(cx: &mut gpui::TestAppContext) {
+        use super::*;
+
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let mut editor = EditorView::new_with_mode(cx, true, false, Some(""), false);
+            editor.embedded_editor = false;
+            editor.ui_language = UiLanguage::English;
+            editor.styles.ui.spec.animations_enabled = false;
+            editor.tabs.clear();
+            editor.active_tab_id = None;
+            editor
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let editor = editor.read(cx);
+            assert_eq!(editor.pane_layout.leaf_count(), 1);
+            assert!(editor.tabs.is_empty(), "tabs: {}", editor.tabs.len());
+        });
+        assert!(cx.debug_bounds("empty-workspace-content").is_some());
+        let button = cx.debug_bounds("empty-workspace-open-folder-btn").unwrap();
+        cx.simulate_click(button.center(), Default::default());
+        cx.update(|_, cx| {
+            assert!(matches!(
+                editor.read(cx).context_menu.as_ref().map(|menu| &menu.kind),
+                Some(ContextMenuKind::AddWorkspace)
+            ));
+        });
+        assert!(cx.debug_bounds("menu-item-Add Local Folder...").is_some());
+        if crate::platform::capabilities::CHILD_PROCESSES {
+            let ssh = cx
+                .debug_bounds("menu-item-Add SSH Remote Folder...")
+                .unwrap();
+            cx.simulate_click(ssh.center(), Default::default());
+            cx.update(|_, cx| {
+                let editor = editor.read(cx);
+                assert!(editor.remote_input.is_some());
+                assert!(editor.context_menu.is_none());
+            });
+        }
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn empty_workspace_help_button_opens_manual_beside_other_actions(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::*;
+
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let mut editor = EditorView::new_with_mode(cx, true, false, Some(""), false);
+            editor.embedded_editor = false;
+            editor.tabs.clear();
+            editor.active_tab_id = None;
+            editor
+        });
+        let new_file = cx.debug_bounds("empty-workspace-new-file-btn").unwrap();
+        let add_folder = cx.debug_bounds("empty-workspace-open-folder-btn").unwrap();
+        let help = cx.debug_bounds("empty-workspace-help-btn").unwrap();
+        assert!(new_file.right() < add_folder.left());
+        assert!(add_folder.right() < help.left());
+
+        cx.simulate_click(help.center(), Default::default());
+        cx.update(|_, cx| {
+            let editor = editor.read(cx);
+            assert_eq!(editor.active_tab_id.as_deref(), Some(WELCOME_TAB_ID));
+            assert!(editor.context_menu.is_none());
+        });
     }
 }
 
@@ -1495,11 +1566,20 @@ impl Render for EditorView {
                                     .child(
                                         div()
                                             .flex()
+                                            .w_full()
+                                            .flex_wrap()
                                             .items_center()
+                                            .justify_center()
                                             .gap(px(self.scaled(12.0)))
                                             .child(
                                                 div()
                                                     .id("empty-workspace-new-file-btn")
+                                                    .debug_selector(|| {
+                                                        "empty-workspace-new-file-btn".into()
+                                                    })
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(self.scaled(8.0)))
                                                     .px(px(20.0))
                                                     .py(px(8.0))
                                                     .border(px(self.ui_border_width(1.5)))
@@ -1513,6 +1593,12 @@ impl Render for EditorView {
                                                     .text_color(btn_color)
                                                     .cursor(CursorStyle::Arrow)
                                                     .hover(move |s| s.bg(bg_hover))
+                                                    .child(
+                                                        svg()
+                                                            .path(MENU_NEW_FILE_SVG_PATH)
+                                                            .size(px(self.scaled(16.0)))
+                                                            .text_color(btn_color),
+                                                    )
                                                     .child(self.t(crate::i18n::TextKey::NewFile))
                                                     .on_mouse_down(
                                                         MouseButton::Left,
@@ -1526,6 +1612,12 @@ impl Render for EditorView {
                                             .child(
                                                 div()
                                                     .id("empty-workspace-open-folder-btn")
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(self.scaled(8.0)))
+                                                    .debug_selector(|| {
+                                                        "empty-workspace-open-folder-btn".into()
+                                                    })
                                                     .px(px(20.0))
                                                     .py(px(8.0))
                                                     .border(px(self.ui_border_width(1.5)))
@@ -1539,18 +1631,67 @@ impl Render for EditorView {
                                                     .text_color(btn_color)
                                                     .cursor(CursorStyle::Arrow)
                                                     .hover(move |s| s.bg(bg_hover))
+                                                    .child(
+                                                        svg()
+                                                            .path(MENU_NEW_FOLDER_SVG_PATH)
+                                                            .size(px(self.scaled(16.0)))
+                                                            .text_color(btn_color),
+                                                    )
                                                     .child(self.t(crate::i18n::TextKey::OpenFolder))
                                                     .on_mouse_down(
                                                         MouseButton::Left,
                                                         cx.listener(
-                                                            |this, _: &MouseDownEvent, _, cx| {
-                                                                this.pick_workspace_folder(cx);
+                                                            |this, event: &MouseDownEvent, window, cx| {
+                                                                window.prevent_default();
+                                                                cx.stop_propagation();
+                                                                this.open_add_workspace_menu(
+                                                                    event.position,
+                                                                    cx,
+                                                                );
                                                             },
+                                                        ),
+                                                    )
+                                            )
+                                            .child(
+                                                        div()
+                                                        .id("empty-workspace-help-btn")
+                                                        .debug_selector(|| {
+                                                            "empty-workspace-help-btn".into()
+                                                        })
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(px(self.scaled(8.0)))
+                                                        .px(px(20.0))
+                                                        .py(px(8.0))
+                                                        .border(px(self.ui_border_width(1.5)))
+                                                        .border_color(border_color)
+                                                        .rounded_full()
+                                                        .text_size(px(self.scaled(
+                                                            self.styles
+                                                                .sidebar
+                                                                .sidebar_empty_btn_font_size_px,
+                                                        )))
+                                                        .text_color(btn_color)
+                                                        .cursor(CursorStyle::Arrow)
+                                                        .hover(move |s| s.bg(bg_hover))
+                                                        .child(
+                                                            svg()
+                                                                .path(DOC_SVG_PATH)
+                                                                .size(px(self.scaled(16.0)))
+                                                                .text_color(btn_color),
+                                                        )
+                                                        .child(self.t(crate::i18n::TextKey::HelpManual))
+                                                        .on_mouse_down(
+                                                            MouseButton::Left,
+                                                            cx.listener(
+                                                                |this, _: &MouseDownEvent, _, cx| {
+                                                                    this.open_welcome_tab(cx);
+                                                                },
+                                                            ),
                                                         ),
                                                     ),
                                             ),
-                                    ),
-                            )
+                                    )
                         })
                         .when(!show_empty_workspace, |this| {
                             this.child(self.render_workspace_content_column(window, cx))

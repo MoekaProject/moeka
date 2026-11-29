@@ -372,6 +372,12 @@ pub(crate) struct ContextSubmenuAim {
 }
 
 #[derive(Clone, PartialEq, Eq)]
+pub(crate) enum ExportMenuSource {
+    Resource(moeka_fs::path::ResourcePath),
+    Tab(String),
+}
+
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) enum ContextMenuKind {
     SidebarSettings,
     AddWorkspace,
@@ -388,7 +394,9 @@ pub(crate) enum ContextMenuKind {
     SidebarStarred {
         path: PathBuf,
     },
-    SidebarSort,
+    SidebarSort {
+        file_list: bool,
+    },
     SidebarCreate,
     Format,
     FormatHeading,
@@ -403,7 +411,7 @@ pub(crate) enum ContextMenuKind {
         table_start_line: usize,
     },
     Export {
-        path: moeka_fs::path::ResourcePath,
+        source: ExportMenuSource,
     },
     WikiLink,
     Tab {
@@ -1755,6 +1763,7 @@ pub(crate) struct PendingLineDisplayTransfer {
     cached_lines: LineDisplayCache,
     folded_anchor_offsets: Vec<(usize, usize)>,
     folded_image_anchor_offsets: Vec<(usize, usize)>,
+    fit_width_image_anchor_offsets: Vec<(usize, usize)>,
     start_line: usize,
     replaced_start_line: bool,
     fold_line_swap: Option<usize>,
@@ -2384,6 +2393,7 @@ pub struct EditorView {
     pub(crate) image_click_areas: Vec<(gpui::Bounds<Pixels>, usize)>,
     pub(crate) active_image_bounds: Option<gpui::Bounds<Pixels>>,
     pub(crate) image_preview_zoom_areas: Vec<(gpui::Bounds<Pixels>, usize)>,
+    pub(crate) image_preview_fit_width_areas: Vec<(gpui::Bounds<Pixels>, usize)>,
     pub(crate) generated_preview_click_areas: Vec<(gpui::Bounds<Pixels>, usize)>,
     pub(crate) generated_preview_image_areas: Vec<(gpui::Bounds<Pixels>, usize)>,
     pub(crate) generated_preview_zoom_areas: Vec<(gpui::Bounds<Pixels>, usize)>,
@@ -2572,8 +2582,10 @@ pub struct EditorView {
     pub(crate) folded_sections: HashSet<usize>,
     pub(crate) folded_section_ends: HashMap<usize, usize>,
     pub(crate) folded_image_previews: HashSet<usize>,
+    pub(crate) fit_width_image_previews: HashSet<usize>,
     pub(crate) generated_preview_keys: HashSet<String>,
     pub(crate) gutter_fold_areas: Vec<(gpui::Bounds<Pixels>, usize, bool)>,
+    pub(crate) code_block_fold_hover_areas: Vec<gpui::Bounds<Pixels>>,
     pub(crate) line_diff: line_diff::TextLineDiff,
     pub(crate) line_diff_comparison: Option<line_diff::LineDiffComparison>,
     pub(crate) line_diff_selection: Option<line_diff::LineDiffSelection>,
@@ -3258,6 +3270,7 @@ impl EditorView {
             image_click_areas: Vec::new(),
             active_image_bounds: None,
             image_preview_zoom_areas: Vec::new(),
+            image_preview_fit_width_areas: Vec::new(),
             generated_preview_click_areas: Vec::new(),
             generated_preview_image_areas: Vec::new(),
             generated_preview_zoom_areas: Vec::new(),
@@ -3412,8 +3425,10 @@ impl EditorView {
             folded_sections: HashSet::new(),
             folded_section_ends: HashMap::new(),
             folded_image_previews: HashSet::new(),
+            fit_width_image_previews: HashSet::new(),
             generated_preview_keys: HashSet::new(),
             gutter_fold_areas: Vec::new(),
+            code_block_fold_hover_areas: Vec::new(),
             line_diff: line_diff::TextLineDiff::default(),
             line_diff_comparison: None,
             line_diff_selection: None,
@@ -5434,10 +5449,16 @@ impl EditorView {
             let Some(resource) = self
                 .active_tab_index()
                 .and_then(|index| {
-                    (!self.tabs[index].remote_binding_lost).then_some(&self.tabs[index])
+                    let tab = &self.tabs[index];
+                    tab.remote.as_ref().and_then(|state| {
+                        remote::remote_link_source(
+                            state,
+                            tab.remote_binding_lost,
+                            &workspace.destination,
+                            &workspace.root,
+                        )
+                    })
                 })
-                .and_then(|tab| tab.remote.as_ref())
-                .and_then(|remote| remote.resource.clone())
                 .filter(|resource| resource.filesystem == *workspace.filesystem.identity())
             else {
                 self.notify_error(
@@ -7940,6 +7961,7 @@ impl EditorView {
                     cached_lines: Vec::new(),
                     folded_anchor_offsets: Vec::new(),
                     folded_image_anchor_offsets: Vec::new(),
+                    fit_width_image_anchor_offsets: Vec::new(),
                     ..*transfer
                 })
         });
@@ -13623,6 +13645,11 @@ impl EditorView {
                 .iter()
                 .map(|&line| (line, self.buffer.line_start(line)))
                 .collect(),
+            fit_width_image_anchor_offsets: self
+                .fit_width_image_previews
+                .iter()
+                .map(|&line| (line, self.buffer.line_start(line)))
+                .collect(),
             start_line,
             replaced_start_line,
             fold_line_swap: None,
@@ -14867,6 +14894,7 @@ mod tests {
             cached_lines: Vec::new(),
             folded_anchor_offsets: Vec::new(),
             folded_image_anchor_offsets: Vec::new(),
+            fit_width_image_anchor_offsets: Vec::new(),
             start_line,
             replaced_start_line: !range.is_empty()
                 && range.start <= old_buffer.line_start(start_line)

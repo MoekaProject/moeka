@@ -1267,7 +1267,7 @@ impl EditorView {
                     None,
                     cx,
                     |this, event, _window, cx| {
-                        this.open_sidebar_sort_menu(event.position, cx);
+                        this.open_file_list_sort_menu(event.position, cx);
                     },
                 ))
                 .child(self.render_sidebar_header_action_button(

@@ -76,13 +76,6 @@ impl EditorView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.remote_session_active() {
-            self.notify_error(
-                crate::i18n::remote_text(self.ui_language, "local_action_blocked"),
-                cx,
-            );
-            return;
-        }
         #[cfg(not(target_os = "macos"))]
         let title = self.t(crate::i18n::TextKey::OpenFile).to_string();
         cx.spawn(async move |this, cx| {

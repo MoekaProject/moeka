@@ -2685,17 +2685,20 @@ pub(crate) fn build_selection_quads(
 pub(crate) fn compute_image_preview_size(
     image_width: f32,
     image_height: f32,
-    max_width: f32,
+    content_width: f32,
     raster_scale: f32,
+    fit_width: bool,
 ) -> (f32, f32) {
-    if image_width <= 0.0 || image_height <= 0.0 || max_width <= 0.0 {
+    if image_width <= 0.0 || image_height <= 0.0 || content_width <= 0.0 {
         return (0.0, 0.0);
     }
-
     let logical_width = image_width / raster_scale.max(1.0);
-    let logical_height = image_height / raster_scale.max(1.0);
-    let scale = (max_width / logical_width).min(1.0);
-    (logical_width * scale, logical_height * scale)
+    let display_width = if fit_width {
+        content_width
+    } else {
+        logical_width.min(content_width)
+    };
+    (display_width, image_height * display_width / image_width)
 }
 
 pub(crate) fn intrinsic_generated_preview_size_for_kind(
@@ -3764,12 +3767,37 @@ mod tests {
         AnchoredPopupVertical, GeneratedPreviewFontFamilies, anchored_popup_placement,
         apply_front_matter_group_display, apply_search_match_text_styles, build_display_text,
         build_generated_block_preview_svg, build_table_display_text, build_text_runs_for_display,
-        compute_display_prefix_bytes, compute_table_layout, display_width,
-        fit_generated_preview_size, front_matter_group_plan, front_matter_item_source_map,
-        load_generated_preview_image_from_svg, load_generated_preview_image_from_svg_for_editor,
-        prefix_is_folded, table_cell_content_offset, table_cell_decoration, task_prefix_is_folded,
+        compute_display_prefix_bytes, compute_image_preview_size, compute_table_layout,
+        display_width, fit_generated_preview_size, front_matter_group_plan,
+        front_matter_item_source_map, load_generated_preview_image_from_svg,
+        load_generated_preview_image_from_svg_for_editor, prefix_is_folded,
+        table_cell_content_offset, table_cell_decoration, task_prefix_is_folded,
         wrap_segment_byte_ranges,
     };
+
+    #[test]
+    fn image_preview_respects_intrinsic_width_and_fit_width_toggle() {
+        assert_eq!(
+            compute_image_preview_size(200.0, 100.0, 400.0, 1.0, false),
+            (200.0, 100.0)
+        );
+        assert_eq!(
+            compute_image_preview_size(200.0, 100.0, 400.0, 1.0, true),
+            (400.0, 200.0)
+        );
+        assert_eq!(
+            compute_image_preview_size(800.0, 400.0, 400.0, 1.0, false),
+            (400.0, 200.0)
+        );
+        assert_eq!(
+            compute_image_preview_size(200.0, 100.0, 0.0, 1.0, true),
+            (0.0, 0.0)
+        );
+        assert_eq!(
+            compute_image_preview_size(200.0, 100.0, 400.0, 2.0, false),
+            (100.0, 50.0)
+        );
+    }
 
     mod search_source_reveal_tests {
         use super::super as helpers;
@@ -7157,6 +7185,7 @@ mod tests {
                 cached_lines: Vec::new(),
                 folded_anchor_offsets: Vec::new(),
                 folded_image_anchor_offsets: Vec::new(),
+                fit_width_image_anchor_offsets: Vec::new(),
                 start_line,
                 replaced_start_line: !range.is_empty()
                     && range.start <= old_buffer.line_start(start_line)

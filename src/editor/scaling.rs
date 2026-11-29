@@ -1131,6 +1131,7 @@ impl EditorView {
             img_h,
             self.last_text_width,
             self.last_window_scale_factor,
+            self.fit_width_image_previews.contains(&line),
         );
         display_h
             + self.scaled(self.styles.image_preview.image_gap_top_px)

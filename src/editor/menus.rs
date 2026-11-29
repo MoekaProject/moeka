@@ -43,6 +43,53 @@ mod filesystem_free_menu_tests {
 
     #[cfg(feature = "gpui-test-support")]
     #[gpui::test]
+    fn workspace_sort_menu_omits_file_list_display_modes(cx: &mut gpui::TestAppContext) {
+        use super::*;
+        use gpui::{AppContext, Render, Subscription};
+
+        struct Harness(gpui::Entity<EditorView>, Subscription);
+        impl Render for Harness {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let _ = &self.1;
+                self.0.update(cx, |editor, cx| {
+                    div().size_full().child(editor.render_context_menu(cx))
+                })
+            }
+        }
+
+        let editor = cx.update(|cx| {
+            cx.new(|cx| {
+                let mut editor = EditorView::new_with_mode(cx, true, false, Some("draft"), false);
+                editor.ui_language = UiLanguage::English;
+                editor.styles.ui.spec.animations_enabled = false;
+                editor.last_window_height = 1200.0;
+                editor.last_window_width = 1000.0;
+                editor
+            })
+        });
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            Harness(editor.clone(), cx.observe(&editor, |_, _, cx| cx.notify()))
+        });
+        cx.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.open_sidebar_sort_menu(gpui::point(px(100.0), px(100.0)), cx);
+            })
+        });
+        assert!(cx.debug_bounds("menu-item-Name (A-Z)").is_some());
+        assert!(cx.debug_bounds("menu-item-Show Title").is_none());
+        assert!(cx.debug_bounds("menu-item-Show File Name").is_none());
+        cx.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.open_file_list_sort_menu(gpui::point(px(100.0), px(100.0)), cx);
+            })
+        });
+        assert!(cx.debug_bounds("menu-item-Name (A-Z)").is_some());
+        assert!(cx.debug_bounds("menu-item-Show Title").is_some());
+        assert!(cx.debug_bounds("menu-item-Show File Name").is_some());
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
     fn tab_resource_menu_order_and_copy_are_shared_for_local_and_ssh(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -154,14 +201,91 @@ mod filesystem_free_menu_tests {
         });
         editor.update(cx, |editor, cx| {
             let path = moeka_fs::path::ResourcePath::local(Path::new("unavailable/note.md"));
-            let rows = editor.render_export_context_submenu(&path, cx);
+            let rows = editor.render_export_context_submenu(
+                &super::ExportMenuSource::Resource(path.clone()),
+                cx,
+            );
             assert_eq!(rows.len(), 8);
             assert_eq!(
-                editor.format_submenu_height(&super::ContextMenuKind::Export { path }),
+                editor.format_submenu_height(&super::ContextMenuKind::Export {
+                    source: super::ExportMenuSource::Resource(path),
+                }),
                 editor.scaled(editor.styles.context_menu.menu_padding_y_px) * 2.0
                     + editor.scaled(editor.styles.context_menu.menu_item_height_px) * 10.0,
             );
         });
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn unsaved_and_outside_workspace_tabs_offer_all_exports(cx: &mut gpui::TestAppContext) {
+        use super::*;
+        use crate::editor::{commands::ExtraCommand, shortcut::CommandId};
+        use gpui::{AppContext, Render, Subscription};
+
+        struct Harness(gpui::Entity<EditorView>, Subscription);
+        impl Render for Harness {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let _ = &self.1;
+                self.0.update(cx, |editor, cx| {
+                    div().size_full().child(editor.render_context_menu(cx))
+                })
+            }
+        }
+
+        let editor = cx.update(|cx| {
+            cx.new(|cx| {
+                let mut editor = EditorView::new_with_mode(cx, true, false, Some("draft"), false);
+                editor.ui_language = UiLanguage::English;
+                editor.styles.ui.spec.animations_enabled = false;
+                editor.workspaces.clear();
+                editor.sidebar_root = PathBuf::new();
+                editor.last_window_width = 1000.0;
+                editor.last_window_height = 800.0;
+                editor
+            })
+        });
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            Harness(editor.clone(), cx.observe(&editor, |_, _, cx| cx.notify()))
+        });
+        for path in [None, Some(PathBuf::from("/outside/note.txt"))] {
+            cx.update(|_, cx| {
+                editor.update(cx, |editor, cx| {
+                    editor.tabs[0].path = path.clone();
+                    let tab_id = editor.tabs[0].id.clone();
+                    editor.open_context_menu(
+                        ContextMenu {
+                            position: gpui::point(px(100.0), px(100.0)),
+                            kind: ContextMenuKind::Tab {
+                                tab_id: tab_id.clone(),
+                            },
+                        },
+                        false,
+                        cx,
+                    );
+                    editor.context_submenu = Some(ContextMenuKind::Export {
+                        source: ExportMenuSource::Tab(tab_id),
+                    });
+                    for command in [
+                        ExtraCommand::ExportMarkdown,
+                        ExtraCommand::ExportHtml,
+                        ExtraCommand::ExportPdf,
+                        ExtraCommand::ExportPng,
+                    ] {
+                        assert!(editor.command_state(CommandId::Extra(command)).enabled);
+                    }
+                })
+            });
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("export-menu-trigger").is_some());
+            for label in ["Markdown", "HTML", "PDF", "PNG"] {
+                assert!(
+                    cx.debug_bounds(Box::leak(format!("menu-item-{label}").into_boxed_str()))
+                        .is_some(),
+                    "missing {label} export for {path:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -2176,7 +2300,7 @@ impl EditorView {
                     self.t(crate::i18n::TextKey::Export),
                     None,
                     ContextMenuKind::Export {
-                        path: resource.clone(),
+                        source: ExportMenuSource::Resource(resource.clone()),
                     },
                     cx,
                 );
@@ -2848,9 +2972,16 @@ impl EditorView {
         {
             let source = self.active_tab_index().and_then(|index| {
                 let tab = &self.tabs[index];
-                (!tab.remote_binding_lost).then_some(tab.remote.as_ref()?.resource.as_ref()?)
+                let workspace = self.remote_workspace.as_ref()?;
+                let source = super::remote::remote_link_source(
+                    tab.remote.as_ref()?,
+                    tab.remote_binding_lost,
+                    &workspace.destination,
+                    &workspace.root,
+                )?;
+                (source.filesystem == *workspace.filesystem.identity()).then_some(source)
             });
-            let target = source.and_then(|source| {
+            let target = source.as_ref().and_then(|source| {
                 self.remote_wiki_link_results
                     .get(self.menu_selected_index)
                     .and_then(|target| super::remote::remote_relative_link(source, target))
@@ -3763,11 +3894,15 @@ impl EditorView {
     ) -> AnyElement {
         let icon_styles = &self.styles.context_menu;
         let icon_size = self.scaled(icon_styles.menu_item_check_size_px);
+        let item_id = SharedString::from(format!("menu-item-{label}"));
+        let debug_id = item_id.clone();
         crate::ui::list::list_item(
             self.styles.menu_item(false),
             Default::default(),
             self.ui_scale,
         )
+        .id(item_id)
+        .debug_selector(move || debug_id.to_string())
         .child(
             div()
                 .w(px(icon_size))
@@ -4135,6 +4270,10 @@ impl EditorView {
         .into_any_element();
 
         let trigger = div()
+            .when(
+                matches!(submenu_kind, ContextMenuKind::Export { .. }),
+                |this| this.debug_selector(|| "export-menu-trigger".to_string()),
+            )
             .w_full()
             .h(px(self.scaled(ms.menu_item_height_px)))
             .on_children_prepainted(move |bounds: Vec<Bounds<Pixels>>, _, _| {
@@ -4171,7 +4310,7 @@ impl EditorView {
                 self.t(crate::i18n::TextKey::Export),
                 None,
                 ContextMenuKind::Export {
-                    path: moeka_fs::path::ResourcePath::local(&path),
+                    source: ExportMenuSource::Resource(moeka_fs::path::ResourcePath::local(&path)),
                 },
                 cx,
             ));
@@ -5920,41 +6059,43 @@ impl EditorView {
             .as_ref()
             .and_then(|remote| remote.resource.clone())
             .or_else(|| tab.path.as_deref().map(moeka_fs::path::ResourcePath::local));
-        let Some(resource) = resource else {
-            if tab.kind == TabKind::Editor {
-                items.push(self.render_chat_attachment_item(None, None, cx));
-            }
-            return;
-        };
         let generation = self.remote_generation;
         if tab.kind == TabKind::Editor {
-            let resource = resource.clone();
-            items.push(self.render_context_menu_item(
-                crate::i18n::add_file_to_chat_label(self.ui_language),
-                false,
-                cx,
-                move |this, _, cx| {
-                    if this.validate_resource_menu(&resource, generation, cx) {
-                        this.add_resources_to_chat(vec![resource.clone()], cx);
-                    }
-                },
-            ));
+            if let Some(resource) = resource.as_ref() {
+                let resource = resource.clone();
+                items.push(self.render_context_menu_item(
+                    crate::i18n::add_file_to_chat_label(self.ui_language),
+                    false,
+                    cx,
+                    move |this, _, cx| {
+                        if this.validate_resource_menu(&resource, generation, cx) {
+                            this.add_resources_to_chat(vec![resource.clone()], cx);
+                        }
+                    },
+                ));
+            } else {
+                items.push(self.render_chat_attachment_item(None, None, cx));
+            }
         }
-        if resource
-            .path
-            .file_name()
-            .is_some_and(|name| is_markdown_file(Path::new(&name.to_string())))
+        if tab.kind == TabKind::Editor
+            && tab
+                .file_kind
+                .as_ref()
+                .is_some_and(FileKind::supports_text_buffer)
         {
             items.push(self.render_context_menu_separator());
             items.push(self.render_format_submenu_trigger_item(
                 self.t(crate::i18n::TextKey::Export),
                 None,
                 ContextMenuKind::Export {
-                    path: resource.clone(),
+                    source: ExportMenuSource::Tab(tab_id.to_string()),
                 },
                 cx,
             ));
         }
+        let Some(resource) = resource else {
+            return;
+        };
         items.push(self.render_context_menu_separator());
         let reveal = resource.clone();
         items.push(self.render_context_menu_item(
@@ -5993,7 +6134,7 @@ impl EditorView {
 
     fn render_export_context_submenu(
         &self,
-        path: &moeka_fs::path::ResourcePath,
+        source: &ExportMenuSource,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let formats = [
@@ -6025,7 +6166,7 @@ impl EditorView {
         .into_iter()
         .flat_map(|target| formats.into_iter().map(move |entry| (target, entry)))
         .map(|(target, (label, icon_path, format))| {
-            let path = path.clone();
+            let source = source.clone();
             let label = if target == super::export::ExportTarget::Clipboard {
                 format!(
                     "{label}\n({})",
@@ -6042,7 +6183,14 @@ impl EditorView {
                 cx,
                 move |this, _, cx| {
                     this.close_context_menu(cx);
-                    this.export_resource(path.clone(), format, target, cx);
+                    match &source {
+                        ExportMenuSource::Resource(path) => {
+                            this.export_resource(path.clone(), format, target, cx)
+                        }
+                        ExportMenuSource::Tab(tab_id) => {
+                            this.export_tab(tab_id, format, target, cx)
+                        }
+                    }
                 },
             )
         })
@@ -6391,7 +6539,7 @@ impl EditorView {
                 self.render_starred_sidebar_context_menu(path.clone(), cx),
                 self.scaled(self.styles.context_menu.menu_sidebar_width_px),
             ),
-            ContextMenuKind::SidebarSort => {
+            ContextMenuKind::SidebarSort { file_list } => {
                 let mut items = Vec::new();
                 for mode in [
                     SidebarSortMode::CreatedDesc,
@@ -6420,23 +6568,25 @@ impl EditorView {
                         },
                     ));
                 }
-                items.push(self.render_context_menu_separator());
-                for mode in [
-                    super::FileListDisplayMode::Title,
-                    super::FileListDisplayMode::FileName,
-                ] {
-                    items.push(self.render_context_menu_choice_item(
-                        self.t(mode.label_key()),
-                        self.file_list_display_mode == mode,
-                        cx,
-                        move |this, _, cx| {
-                            this.file_list_display_mode = mode;
-                            this.app_settings.set_file_list_display_mode(mode);
-                            this.app_settings.save();
-                            this.context_menu = None;
-                            cx.notify();
-                        },
-                    ));
+                if *file_list {
+                    items.push(self.render_context_menu_separator());
+                    for mode in [
+                        super::FileListDisplayMode::Title,
+                        super::FileListDisplayMode::FileName,
+                    ] {
+                        items.push(self.render_context_menu_choice_item(
+                            self.t(mode.label_key()),
+                            self.file_list_display_mode == mode,
+                            cx,
+                            move |this, _, cx| {
+                                this.file_list_display_mode = mode;
+                                this.app_settings.set_file_list_display_mode(mode);
+                                this.app_settings.save();
+                                this.context_menu = None;
+                                cx.notify();
+                            },
+                        ));
+                    }
                 }
                 (
                     items,
@@ -7043,8 +7193,8 @@ impl EditorView {
         let submenu = if export_submenu_open || format_submenu_open {
             let submenu_kind = self.context_submenu.as_ref().cloned();
             let submenu_items = match submenu_kind.as_ref() {
-                Some(ContextMenuKind::Export { path }) => {
-                    self.render_export_context_submenu(path, cx)
+                Some(ContextMenuKind::Export { source }) => {
+                    self.render_export_context_submenu(source, cx)
                 }
                 Some(ContextMenuKind::FormatHeading) => self.render_heading_context_menu(cx),
                 Some(ContextMenuKind::FormatMore) => {

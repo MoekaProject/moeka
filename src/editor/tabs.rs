@@ -13,7 +13,7 @@ use crate::platform::fs_task;
 /// Documents larger than this keep no text in the reopen list; they are read
 /// back from disk. Smaller ones stay resident so reopening is instant.
 const RECENTLY_CLOSED_RESIDENT_TEXT_LIMIT: usize = 256 * 1024;
-const TAB_TITLE_MAX_DISPLAY_UNITS: usize = 40;
+const TAB_TITLE_MAX_DISPLAY_UNITS: usize = 20;
 
 fn first_document_heading(text: &str) -> Option<String> {
     let buffer = Buffer::from_text(text);
@@ -840,13 +840,6 @@ impl EditorView {
         focus_editor: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.remote_session_active() {
-            self.notify_error(
-                crate::i18n::remote_text(self.ui_language, "local_action_blocked"),
-                cx,
-            );
-            return;
-        }
         self.open_path_in_permanent_tab_with_view(path, focus_editor, None, cx);
     }
 
@@ -1036,6 +1029,7 @@ impl EditorView {
             self.folded_sections.clear();
             self.folded_section_ends.clear();
             self.folded_image_previews.clear();
+            self.fit_width_image_previews.clear();
             self.pending_code_fence = None;
             self.table_source = None;
             self.reset_table_handles();
@@ -1535,18 +1529,10 @@ impl EditorView {
     }
 
     pub(crate) fn create_scratch_tab(&mut self, cx: &mut Context<Self>) {
-        if self.remote_session_active() {
-            if self.remote_workspace.is_some() {
-                self.create_remote_scratch_tab(cx);
-            } else {
-                self.notify_error(
-                    crate::i18n::remote_text(self.ui_language, "not_connected"),
-                    cx,
-                );
-            }
-            return;
-        }
-        self.create_scratch_tab_impl(false, cx);
+        self.create_scratch_tab_impl(
+            self.remote_session_active() && self.remote_workspace.is_some(),
+            cx,
+        );
     }
 
     pub(super) fn create_remote_scratch_tab(&mut self, cx: &mut Context<Self>) {
@@ -1813,16 +1799,13 @@ impl EditorView {
         let (display_title, is_heading) = self.tab_display_title(tab);
         let (display_title_start, display_title_end) =
             middle_ellipsize_parts(&display_title, TAB_TITLE_MAX_DISPLAY_UNITS);
-        let tooltip_text = tab
-            .path
-            .as_ref()
-            .map(|path| format!("{display_title}\n{}", path.display()))
-            .unwrap_or_else(|| display_title.clone());
+        let tooltip_text = tab_tooltip_text(tab, &display_title);
 
         let label = crate::ui::decoration::file_name(
             self.styles.tab_name(is_active, is_preview, is_deleted),
             self.ui_scale,
-        );
+        )
+        .debug_selector(|| "tab-title-label".into());
         let label = if let Some(display_title_end) = display_title_end {
             label
                 .child(
@@ -2095,6 +2078,20 @@ impl EditorView {
                             }),
                         )
                     })
+                    .when(
+                        tab_kind.terminal_agent().is_some() && tab.remote.is_some(),
+                        |this| {
+                            this.child(
+                                crate::ui::typography::badge(
+                                    self.styles.sidebar_kind_badge(false),
+                                    self.ui_scale,
+                                )
+                                .flex_none()
+                                .debug_selector(|| "remote-terminal-badge".into())
+                                .child("REMOTE"),
+                            )
+                        },
+                    )
                     .when(tab_kind == TabKind::Settings, |this| {
                         this.child(
                             crate::ui::decoration::icon(
@@ -3013,6 +3010,16 @@ impl EditorView {
             .flex()
             .items_start()
             .bg(ts.tab_bar_bg)
+            .drag_over::<gpui::ExternalPaths>({
+                let file_drop_bg = self.styles.self_drawn.colors.drop_overlay;
+                move |style, _, _, _| style.bg(file_drop_bg)
+            })
+            .on_drop(
+                cx.listener(move |this, paths: &gpui::ExternalPaths, _, cx| {
+                    this.focus_pane(pane_id, cx);
+                    this.open_external_paths_in_tabs(paths.paths(), cx);
+                }),
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(Self::on_tab_bar_drag_space_mouse_down),
@@ -3112,6 +3119,14 @@ fn middle_ellipsize_parts(text: &str, max_display_units: usize) -> (String, Opti
         graphemes[..prefix_len].concat(),
         Some(graphemes[suffix_start..].concat()),
     )
+}
+
+fn tab_tooltip_text(tab: &OpenTab, title: &str) -> String {
+    tab.path
+        .as_ref()
+        .and_then(|path| path.file_name())
+        .map(|file_name| format!("{title}\n{}", file_name.to_string_lossy()))
+        .unwrap_or_else(|| title.to_string())
 }
 
 /// Returns the byte offset of the end of the first Markdown content line,
@@ -3650,6 +3665,51 @@ mod tests {
 
     #[cfg(feature = "gpui-test-support")]
     #[gpui::test]
+    fn remote_terminal_tabs_show_badge_before_title(cx: &mut gpui::TestAppContext) {
+        use gpui::{AppContext as _, Entity, Render};
+        use moeka_fs::path::{FilesystemId, NativePath, ResourcePath};
+
+        struct TabHarness(Entity<EditorView>);
+        impl Render for TabHarness {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                self.0.update(cx, |editor, cx| {
+                    editor.render_tab(editor.current_pane_id(), &editor.tabs[0], cx)
+                })
+            }
+        }
+        let editor = cx.update(|cx| {
+            cx.new(|cx| {
+                let mut editor = EditorView::new_with_mode(cx, true, false, Some("draft"), false);
+                let root = ResourcePath {
+                    filesystem: FilesystemId::Ssh([7; 32]),
+                    path: NativePath::unix_absolute("/workspace").unwrap(),
+                };
+                let tab = &mut editor.tabs[0];
+                tab.kind = TabKind::Terminal(ChatAgentCli::Terminal);
+                tab.title = "Terminal".into();
+                tab.remote = Some(config_store::RemoteTabState {
+                    peer_scope: None,
+                    destination: "dev-host".into(),
+                    config_file: None,
+                    root,
+                    resource: None,
+                    revision: None,
+                    save_uncertain: false,
+                    pending_resource: None,
+                    line_ending_crlf: false,
+                });
+                editor
+            })
+        });
+        let (_, cx) = cx.add_window_view(|_, _| TabHarness(editor));
+        let badge = cx.debug_bounds("remote-terminal-badge").unwrap();
+        let title = cx.debug_bounds("tab-title-label").unwrap();
+        assert!(badge.size.width > px(0.0));
+        assert!(badge.right() <= title.left());
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
     fn tab_titles_update_live_and_render_at_content_dependent_bounded_widths(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -3821,6 +3881,20 @@ mod tests {
         assert_eq!(
             middle_ellipsize_parts("中文组合字符标题.md", 12),
             ("中".to_string(), Some("题.md".to_string())),
+        );
+        let (start, end) =
+            middle_ellipsize_parts("A moderately long heading.md", TAB_TITLE_MAX_DISPLAY_UNITS);
+        assert!(start.starts_with('A'));
+        assert!(end.unwrap().ends_with("heading.md"));
+    }
+
+    #[test]
+    fn tab_tooltip_shows_title_above_file_name() {
+        let tab = closed_editor_tab("# Heading", Some(PathBuf::from("/notes/draft.md")));
+        assert_eq!(tab_tooltip_text(&tab, "Heading"), "Heading\ndraft.md");
+        assert_eq!(
+            tab_tooltip_text(&closed_editor_tab("Untitled", None), "Untitled"),
+            "Untitled"
         );
     }
 

@@ -210,6 +210,95 @@ mod tests {
     }
 
     #[gpui::test]
+    fn terminal_toggle_and_tab_titles_are_scoped_to_the_visible_workspace(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let first = directory.path().join("first");
+        let second = directory.path().join("second");
+        moeka_fs::local::native::create_dir(&first).unwrap();
+        moeka_fs::local::native::create_dir(&second).unwrap();
+        let editor = cx
+            .update(|cx| cx.new(|cx| EditorView::new_with_mode(cx, true, false, Some(""), false)));
+        editor.update(cx, |editor, cx| {
+            editor.workspaces = vec![first.clone(), second.clone()];
+            editor.sidebar_root = first.clone();
+            let first_terminal = editor
+                .create_terminal_tab(ChatAgentCli::Terminal, cx)
+                .unwrap();
+            assert!(editor.has_terminal_tabs());
+
+            editor.switch_workspace(second.clone(), cx);
+            assert!(!editor.has_terminal_tabs());
+            editor.toggle_terminal_panel(cx);
+            assert!(editor.has_terminal_tabs());
+            let second_terminal = editor
+                .all_tabs()
+                .find(|tab| tab.kind.is_terminal() && tab.id != first_terminal)
+                .unwrap();
+            assert_eq!(
+                second_terminal.title,
+                ChatAgentCli::Terminal.localized_label(editor.ui_language)
+            );
+            let second_terminal = second_terminal.id.clone();
+
+            editor.switch_workspace(first.clone(), cx);
+            assert!(editor.has_terminal_tabs());
+            assert!(editor.tabs.iter().any(|tab| tab.id == first_terminal));
+            editor.toggle_terminal_panel(cx);
+            assert!(!editor.has_terminal_tabs());
+            editor.switch_workspace(second, cx);
+            assert!(editor.tabs.iter().any(|tab| tab.id == second_terminal));
+            assert!(editor.has_terminal_tabs());
+        });
+    }
+
+    #[gpui::test]
+    fn local_file_drop_opens_a_local_tab_in_the_remote_workspace_view(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("local.md");
+        moeka_fs::local::native::write(&file, "# Local file").unwrap();
+        let editor = cx
+            .update(|cx| cx.new(|cx| EditorView::new_with_mode(cx, true, false, Some(""), false)));
+        let remote_view = PathBuf::from(format!("{REMOTE_VIEW_PREFIX}host\u{0}/work"));
+        editor.update(cx, |editor, cx| {
+            assert!(!editor.command_state(shortcut::CommandId::OpenFile).enabled);
+            editor.workspaces.push(directory.path().to_path_buf());
+            editor.sidebar_root = directory.path().to_path_buf();
+            editor.show_view(Some(remote_view.clone()), cx);
+            assert!(editor.command_state(shortcut::CommandId::OpenFile).enabled);
+            editor.create_remote_scratch_tab(cx);
+            editor.open_external_paths_in_tabs(&[file.clone()], cx);
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while cx.update(|cx| editor.read(cx).tabs.len() < 2) && std::time::Instant::now() < deadline
+        {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        editor.update(cx, |editor, cx| {
+            assert!(editor.remote_workspace_active);
+            assert_eq!(editor.tabs.len(), 2);
+            assert!(editor.tabs[0].is_remote);
+            assert_eq!(editor.tabs[1].path.as_deref(), Some(file.as_path()));
+            assert!(!editor.tabs[1].is_remote);
+            assert_eq!(editor.buffer.text(), "# Local file");
+            editor.show_view(None, cx);
+            assert!(
+                editor
+                    .tabs
+                    .iter()
+                    .all(|tab| tab.path.as_deref() != Some(file.as_path()))
+            );
+            editor.show_view(Some(remote_view), cx);
+            assert_eq!(editor.tabs[1].path.as_deref(), Some(file.as_path()));
+            assert!(!editor.tabs[1].is_remote);
+        });
+    }
+
+    #[gpui::test]
     fn workspace_adopts_unscoped_tabs_when_first_root_opens(cx: &mut gpui::TestAppContext) {
         let directory = tempfile::tempdir().unwrap();
         let editor = cx.update(|cx| {
