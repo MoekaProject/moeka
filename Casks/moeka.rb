@@ -3,9 +3,9 @@ cask "moeka" do
 
   # Bootstrap from the last published release; CI replaces this with the first
   # verified release in this repository, without inventing unpublished hashes.
-  version "0.1.39"
-  sha256 arm:   "0861a084b8f22d6fca78d9970319c1cfb36b156680991b46389010cf6b01fe41",
-         intel: "3c0e7d66dc2579c872c9a13648e69672ad57c9bc9b79e921cb7447e32bef8d67"
+  version "0.1.41"
+  sha256 arm:   "54eb89c246972eb210bddcb5cbab6837d3220923afd01e9fe36d34e50489c734",
+         intel: "7a7939dc072a5749e70a64af2b317c898fbbf8fec026aff072cf3d5f8e2f6a29"
 
   release_repository = version.to_s == "0.1.37" ? "community" : "moeka"
   url "https://github.com/MoekaProject/#{release_repository}/releases/download/v#{version}/Moeka-macos-#{arch}.dmg"
