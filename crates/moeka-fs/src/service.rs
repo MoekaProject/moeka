@@ -1640,7 +1640,7 @@ mod tests {
             .unwrap();
         let allocated: u64 = fs::read_dir(dir.path())
             .unwrap()
-            .map(|entry| entry.unwrap().metadata().unwrap().len())
+            .map(|entry| fs::read(entry.unwrap().path()).unwrap().len() as u64)
             .sum();
         assert_eq!(allocated, crate::backend::MAX_READ_BYTES as u64);
         assert!(
