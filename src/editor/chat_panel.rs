@@ -5469,7 +5469,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().join("remote ' workspace");
         moeka_fs::local::native::create_dir(&root).unwrap();
-        std::fs::write(root.join("workspace-marker"), "reached").unwrap();
+        moeka_fs::local::native::write(root.join("workspace-marker"), "reached").unwrap();
         let command = remote_terminal_command(
             "dev-host",
             None,
