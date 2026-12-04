@@ -68,15 +68,15 @@ fn merge_targets(mut cursors: Vec<(Cursor, bool)>) -> Vec<(Cursor, bool)> {
 fn literal_plan(buffer: &Buffer, cursor: Cursor, action: SourceAction<'_>) -> SourceCursorEdit {
     let mut range = cursor.selection_range();
     let text = match action {
-        SourceAction::Insert(text) => text,
+        SourceAction::Insert(text) | SourceAction::InsertLiteral(text) => text,
         SourceAction::Enter => "\n",
-        SourceAction::Backspace => {
+        SourceAction::Backspace | SourceAction::BackspaceWithoutPair => {
             if range.is_empty() {
                 range.start = buffer.prev_grapheme_boundary(cursor.offset);
             }
             ""
         }
-        SourceAction::Delete => {
+        SourceAction::Delete | SourceAction::DeleteWithoutPair => {
             if range.is_empty() {
                 range.end = buffer.next_grapheme_boundary(cursor.offset);
             }

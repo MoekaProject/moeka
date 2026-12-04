@@ -76,6 +76,7 @@ pub(super) enum SettingsOptionAction {
     HighlightLine(bool),
     DefaultLeftAlign(bool),
     AutoSave(bool),
+    AutoPairing(bool),
     SimpleMode(bool),
     SidebarAlwaysDark(bool),
     TerminalCopyOnSelect(bool),
@@ -955,6 +956,16 @@ impl EditorView {
                 ),
             ))
             .child(self.render_attachment_settings_row(
+                crate::i18n::settings_label(self.ui_language, "auto_pairing"),
+                self.render_boolean_settings_checkbox(
+                    "settings-auto-pairing",
+                    self.app_settings.auto_pairing,
+                    SettingsOptionAction::AutoPairing(false),
+                    SettingsOptionAction::AutoPairing(true),
+                    cx,
+                ),
+            ))
+            .child(self.render_attachment_settings_row(
                 crate::i18n::settings_label(self.ui_language, "show_whitespace"),
                 self.render_boolean_settings_checkbox(
                     "settings-show-whitespace",
@@ -1065,6 +1076,9 @@ impl EditorView {
                     self.cancel_all_auto_saves();
                     self.schedule_temp_save_for_active_tab(cx);
                 }
+            }
+            SettingsOptionAction::AutoPairing(value) => {
+                self.app_settings.auto_pairing = value;
             }
             SettingsOptionAction::SimpleMode(value) => {
                 self.app_settings.simple_mode = value;

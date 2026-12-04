@@ -5469,12 +5469,13 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().join("remote ' workspace");
         moeka_fs::local::native::create_dir(&root).unwrap();
+        std::fs::write(root.join("workspace-marker"), "reached").unwrap();
         let command = remote_terminal_command(
             "dev-host",
             None,
             root.to_str().unwrap(),
             ChatAgentCli::Terminal,
-            Some("pwd"),
+            Some("cat workspace-marker"),
         )
         .unwrap();
         let script = command.get_argv().last().unwrap().to_os_string();
@@ -5488,10 +5489,7 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        assert_eq!(
-            String::from_utf8_lossy(&output.stdout).trim(),
-            root.to_str().unwrap()
-        );
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "reached");
     }
 
     #[test]

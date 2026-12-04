@@ -4356,6 +4356,20 @@ mod link_underline_tests {
         underlines: Vec<Bounds<Pixels>>,
         overlays: Vec<Bounds<Pixels>>,
         fold_icons: Vec<(Bounds<Pixels>, Hsla)>,
+        text_runs: Vec<(String, Vec<(u32, Hsla)>)>,
+    }
+
+    fn text_color_at(runs: &[(String, Vec<(u32, Hsla)>)], needle: &str) -> Hsla {
+        let (text, decorations) = runs.iter().find(|(text, _)| text.contains(needle)).unwrap();
+        let index = text.find(needle).unwrap();
+        let mut start = 0;
+        decorations
+            .iter()
+            .find_map(|(len, color)| {
+                start += *len as usize;
+                (index < start).then_some(*color)
+            })
+            .unwrap()
     }
 
     struct EditorProbe {
@@ -4448,6 +4462,21 @@ mod link_underline_tests {
                     .iter()
                     .map(|(bounds, _, color)| (*bounds, *color))
                     .collect(),
+                text_runs: result
+                    .lines
+                    .iter()
+                    .map(|line| &line.wrapped)
+                    .chain(result.table_cell_texts.iter().map(|(text, _, _)| text))
+                    .map(|text| {
+                        (
+                            text.text.to_string(),
+                            text.decoration_runs()
+                                .iter()
+                                .map(|run| (run.len, run.color))
+                                .collect(),
+                        )
+                    })
+                    .collect(),
             };
             result
         }
@@ -4467,9 +4496,167 @@ mod link_underline_tests {
     }
 
     #[gpui::test]
-    fn visible_links_and_collapsed_or_expanded_footnotes_underline_without_hover(
+    fn expanded_link_underlines_url_but_not_title_and_brightens_only_hovered_link(
         cx: &mut gpui::TestAppContext,
     ) {
+        let source = "[one](https://a \"title\") [two](https://b)\n[next](https://c)";
+        let snapshot = Rc::new(RefCell::new(Snapshot::default()));
+        let editor = cx.update(|cx| {
+            cx.new(|cx| {
+                let mut editor = EditorView::new_with_mode(cx, true, false, Some(source), false);
+                editor.reading_mode = false;
+                editor
+                    .cursor
+                    .move_to(source.find("https://a").unwrap(), &editor.buffer);
+                editor
+            })
+        });
+        let (_, window_cx) = cx.add_window_view(|_, cx| EditorProbe {
+            _observer: cx.observe(&editor, |_, _, cx| cx.notify()),
+            editor: editor.clone(),
+            width: 600.0,
+            snapshot: snapshot.clone(),
+        });
+        window_cx.update(|window, cx| {
+            window.activate_window();
+            window.focus(&editor.read(cx).focus_handle);
+        });
+        window_cx.run_until_parked();
+        window_cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                let position = point(
+                    px(editor.last_editor_left + editor.padding_left() + 10.0),
+                    editor.content_origin.y
+                        + px(editor.line_y_offset(0) - editor.scroll_offset + 10.0),
+                );
+                editor.on_mouse_move(
+                    &gpui::MouseMoveEvent {
+                        position,
+                        pressed_button: None,
+                        modifiers: Default::default(),
+                    },
+                    window,
+                    cx,
+                );
+            });
+        });
+        window_cx.run_until_parked();
+        assert!(snapshot.borrow().underlines.is_empty());
+        let expected = window_cx.update(|_, cx| {
+            let theme = &editor.read(cx).theme;
+            gpui::interpolate_color(theme.link, theme.text_bright, 0.35)
+        });
+        assert_eq!(text_color_at(&snapshot.borrow().text_runs, "one"), expected);
+        window_cx.simulate_event(gpui::ModifiersChangedEvent {
+            modifiers: gpui::Modifiers {
+                platform: cfg!(target_os = "macos"),
+                control: !cfg!(target_os = "macos"),
+                ..Default::default()
+            },
+            capslock: Default::default(),
+        });
+        window_cx.run_until_parked();
+        let painted = snapshot.borrow();
+        let first = painted
+            .text_runs
+            .iter()
+            .find(|(text, _)| text.contains("one"))
+            .unwrap();
+        assert!(first.0.contains("https://a \"title\""), "{}", first.0);
+        assert_eq!(painted.underlines.len(), 3, "{:?}", painted.underlines);
+        assert_eq!(text_color_at(&painted.text_runs, "one"), expected);
+        assert_eq!(text_color_at(&painted.text_runs, "https://a"), expected);
+        assert_ne!(text_color_at(&painted.text_runs, "title"), expected);
+        assert_ne!(text_color_at(&painted.text_runs, "two"), expected);
+        assert_ne!(text_color_at(&painted.text_runs, "next"), expected);
+        let next_link_position = point(
+            painted.underlines.last().unwrap().left() + px(2.0),
+            painted.underlines.last().unwrap().top() - px(8.0),
+        );
+        drop(painted);
+        window_cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.on_mouse_move(
+                    &gpui::MouseMoveEvent {
+                        position: next_link_position,
+                        pressed_button: None,
+                        modifiers: gpui::Modifiers {
+                            platform: cfg!(target_os = "macos"),
+                            control: !cfg!(target_os = "macos"),
+                            ..Default::default()
+                        },
+                    },
+                    window,
+                    cx,
+                );
+            });
+        });
+        window_cx.run_until_parked();
+        let painted = snapshot.borrow();
+        assert_ne!(text_color_at(&painted.text_runs, "one"), expected);
+        assert_eq!(text_color_at(&painted.text_runs, "two"), expected);
+        drop(painted);
+        window_cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                let position = point(
+                    px(editor.last_editor_left + editor.padding_left() + 10.0),
+                    editor.content_origin.y
+                        + px(editor.line_y_offset(1) - editor.scroll_offset + 10.0),
+                );
+                editor.on_mouse_move(
+                    &gpui::MouseMoveEvent {
+                        position,
+                        pressed_button: None,
+                        modifiers: gpui::Modifiers {
+                            platform: cfg!(target_os = "macos"),
+                            control: !cfg!(target_os = "macos"),
+                            ..Default::default()
+                        },
+                    },
+                    window,
+                    cx,
+                );
+            });
+        });
+        window_cx.run_until_parked();
+        let painted = snapshot.borrow();
+        assert_eq!(painted.underlines.len(), 1);
+        assert_eq!(text_color_at(&painted.text_runs, "next"), expected);
+        assert_ne!(text_color_at(&painted.text_runs, "two"), expected);
+    }
+
+    #[gpui::test]
+    fn expanded_link_url_range_excludes_syntax_and_optional_title(cx: &mut gpui::TestAppContext) {
+        for (source, expected) in [
+            ("[one](https://a.example \"title\")", "https://a.example"),
+            (
+                "[one](<https://a.example/path> \"title\")",
+                "https://a.example/path",
+            ),
+            (
+                "[one](https://a.example/路径(test))",
+                "https://a.example/路径(test)",
+            ),
+        ] {
+            let editor = cx.update(|cx| {
+                cx.new(|cx| EditorView::new_with_mode(cx, true, false, Some(source), false))
+            });
+            let range = cx.update(|cx| {
+                let editor = editor.read(cx);
+                let decoration = &editor.decorations[0];
+                let span = decoration
+                    .inline_spans
+                    .iter()
+                    .find(|span| span.kind == crate::markdown::InlineKind::Link)
+                    .unwrap();
+                expanded_link_url_range(decoration, span, source, &[0..source.len()]).unwrap()
+            });
+            assert_eq!(&source[range], expected);
+        }
+    }
+
+    #[gpui::test]
+    fn modifier_underlines_only_links_on_hovered_line(cx: &mut gpui::TestAppContext) {
         for source in [
             "[a long link label that wraps onto several rows](https://example.com) and [another](https://example.org) reference[^note]\n\n[^note]: Definition\n",
             "| Link | Reference |\n| --- | --- |\n| [one](https://example.com) | [^note] |\n\n[^note]: Definition\n",
@@ -4510,12 +4697,42 @@ mod link_underline_tests {
                 });
                 window_cx.run_until_parked();
                 window_cx.update(|_, cx| assert!(editor.read(cx).command_held));
+                assert!(snapshot.borrow().underlines.is_empty());
+                window_cx.update(|_, cx| {
+                    editor.update(cx, |editor, cx| {
+                        editor.hovered_editor_position = Some(if source.starts_with('|') {
+                            let bounds = editor
+                                .table_click_areas
+                                .iter()
+                                .filter(|(_, _, _, col)| *col == 0)
+                                .max_by_key(|(_, _, row, _)| *row)
+                                .unwrap()
+                                .0;
+                            point(bounds.left() + px(10.0), bounds.top() + px(10.0))
+                        } else {
+                            point(
+                                px(editor.last_editor_left + editor.padding_left() + 10.0),
+                                editor.content_origin.y
+                                    + px(editor.line_y_offset(0) - editor.scroll_offset + 10.0),
+                            )
+                        });
+                        cx.notify();
+                    });
+                });
+                window_cx.run_until_parked();
                 let painted = snapshot.borrow();
                 assert!(
                     painted.underlines.len() >= 2,
                     "{source}: {:?}",
                     painted.underlines
                 );
+                if source.starts_with('|') {
+                    let expected = window_cx.update(|_, cx| {
+                        let theme = &editor.read(cx).theme;
+                        gpui::interpolate_color(theme.link, theme.text_bright, 0.35)
+                    });
+                    assert_eq!(text_color_at(&painted.text_runs, "one"), expected);
+                }
                 assert_eq!(painted.overlays.len(), usize::from(!expanded), "{source}");
                 if !expanded {
                     let overlay = painted.overlays[0];
@@ -5136,6 +5353,99 @@ fn inline_math_image_bounds(
         ),
         natural_size,
     )
+}
+
+fn expanded_link_url_range(
+    decoration: &crate::markdown::LineDecoration,
+    span: &crate::markdown::InlineSpan,
+    line_content: &str,
+    active_ranges: &[Range<usize>],
+) -> Option<Range<usize>> {
+    let syntax = decoration.syntax_ranges.iter().find(|syntax| {
+        syntax.range.start == span.range.end
+            && line_content
+                .get(syntax.range.clone())
+                .is_some_and(|text| text.starts_with("](") && text.ends_with(')'))
+            && helpers::active_ranges_intersect(active_ranges, &syntax.trigger_range)
+    })?;
+    let start = span.range.end + 2;
+    let content = line_content.get(start..syntax.range.end - 1)?;
+    let leading = content.len() - content.trim_start().len();
+    let start = start + leading;
+    let content = &content[leading..];
+    if content.starts_with('<') {
+        let end = content.find('>')?;
+        return (end > 1).then_some(start + 1..start + end);
+    }
+    let mut depth = 0usize;
+    let mut escaped = false;
+    let mut end = content.len();
+    for (index, ch) in content.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if ch == '(' {
+            depth += 1;
+        } else if ch == ')' {
+            depth = depth.saturating_sub(1);
+        } else if ch.is_whitespace() && depth == 0 {
+            end = index;
+            break;
+        }
+    }
+    (end > 0).then_some(start..start + end)
+}
+
+fn hovered_link_ranges(
+    editor: &EditorView,
+    decoration: &crate::markdown::LineDecoration,
+    line_content: &str,
+    column: usize,
+    active_ranges: &[Range<usize>],
+) -> Vec<Range<usize>> {
+    if let Some(span) = decoration.inline_spans.iter().find(|span| {
+        span.kind == crate::markdown::InlineKind::Link
+            && crate::markdown::inline_span_source_range(decoration, span)
+                .unwrap_or_else(|| span.range.clone())
+                .contains(&column)
+    }) {
+        let mut ranges = vec![span.range.clone()];
+        if let Some(url) = expanded_link_url_range(decoration, span, line_content, active_ranges) {
+            ranges.push(url);
+        }
+        return ranges;
+    }
+    if let Some(link) = decoration.wiki_links.iter().find(|link| {
+        link.full_range.contains(&column) && editor.markdown_target_is_navigable(&link.target_path)
+    }) {
+        return vec![
+            if helpers::active_ranges_intersect(active_ranges, &link.full_range) {
+                link.full_range.clone()
+            } else {
+                link.collapsed_range.clone()
+            },
+        ];
+    }
+    decoration
+        .footnote_references
+        .iter()
+        .find(|reference| {
+            reference.full_range.contains(&column)
+                && editor
+                    .find_footnote_definition_line(&reference.label)
+                    .is_some()
+        })
+        .map(|reference| {
+            vec![
+                if helpers::active_ranges_intersect(active_ranges, &reference.full_range) {
+                    reference.full_range.clone()
+                } else {
+                    reference.collapsed_range.clone()
+                },
+            ]
+        })
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -5943,6 +6253,13 @@ impl EditorElement {
         let cursor = &editor.cursor;
         let decorations = &editor.decorations;
         let scroll_offset = editor.scroll_offset;
+        let hovered_editor_position = editor
+            .hovered_editor_position
+            .filter(|position| bounds.contains(position));
+        let hovered_link_offset = hovered_editor_position
+            .filter(|_| !editor.layout_dirty)
+            .map(|position| editor.link_offset_at_position(position, window));
+        let link_hover_color = gpui::interpolate_color(theme.link, theme.text_bright, 0.35);
         let caret_cursor_offset = cursor.offset;
         let caret_affinity = editor.wrap_boundary_affinity;
         let caret_table_boundary = editor.table_boundary_caret;
@@ -8051,6 +8368,31 @@ impl EditorElement {
                     editor.active_tab_is_non_markdown_text(),
                     editor.source_highlight_language(),
                 );
+                if let Some(column) = hovered_link_offset
+                    .and_then(|offset| offset.checked_sub(line_start_offset))
+                    .filter(|column| *column < line_content.len())
+                {
+                    let ranges = hovered_link_ranges(
+                        editor,
+                        render_decoration,
+                        line_content,
+                        column,
+                        &active_ranges,
+                    )
+                    .into_iter()
+                    .map(|range| line_start_offset + range.start..line_start_offset + range.end)
+                    .collect::<Vec<_>>();
+                    helpers::apply_search_match_text_styles(
+                        &mut runs,
+                        &display_text,
+                        &display_to_buffer,
+                        line_start_offset,
+                        &ranges,
+                        None,
+                        link_hover_color,
+                        link_hover_color,
+                    );
+                }
                 if front_matter_summary.is_some() {
                     for run in &mut runs {
                         run.color = theme.syntax_marker;
@@ -9716,6 +10058,36 @@ impl EditorElement {
                                             editor.styles.search.search_match_text_color,
                                             editor.styles.search.search_match_active_text_color,
                                         );
+                                        if let Some(column) = hovered_link_offset
+                                            .and_then(|offset| {
+                                                offset.checked_sub(cell_source_start)
+                                            })
+                                            .filter(|column| *column < cell_content.len())
+                                        {
+                                            let ranges = hovered_link_ranges(
+                                                editor,
+                                                &cell_decoration,
+                                                &cell_content,
+                                                column,
+                                                active,
+                                            )
+                                            .into_iter()
+                                            .map(|range| {
+                                                cell_source_start + range.start
+                                                    ..cell_source_start + range.end
+                                            })
+                                            .collect::<Vec<_>>();
+                                            helpers::apply_search_match_text_styles(
+                                                &mut cell_runs,
+                                                &display,
+                                                &d2b,
+                                                cell_source_start,
+                                                &ranges,
+                                                None,
+                                                link_hover_color,
+                                                link_hover_color,
+                                            );
+                                        }
                                         if editor.current_file_path
                                             == editor.workspace_search_highlight_path
                                         {
@@ -10075,7 +10447,18 @@ impl EditorElement {
                                                         ..end - hard_line_range.start,
                                                     &body_font,
                                                     &body_cjk_font,
-                                                    theme.link,
+                                                    if hovered_link_offset
+                                                        .and_then(|offset| {
+                                                            offset.checked_sub(cell_source_start)
+                                                        })
+                                                        .is_some_and(|column| {
+                                                            reference.full_range.contains(&column)
+                                                        })
+                                                    {
+                                                        link_hover_color
+                                                    } else {
+                                                        theme.link
+                                                    },
                                                     font_size,
                                                     editor
                                                         .styles
@@ -10091,6 +10474,13 @@ impl EditorElement {
                                                     line_height,
                                                 );
                                                 if editor.command_held
+                                                    && hovered_editor_position.is_some_and(
+                                                        |position| {
+                                                            f32::from(position.y) >= row_y
+                                                                && f32::from(position.y)
+                                                                    < row_y + row_h
+                                                        },
+                                                    )
                                                     && editor
                                                         .find_footnote_definition_line(
                                                             &reference.label,
@@ -10183,7 +10573,12 @@ impl EditorElement {
                                                     window,
                                                 );
                                             }
-                                            if editor.command_held {
+                                            if editor.command_held
+                                                && hovered_editor_position.is_some_and(|position| {
+                                                    f32::from(position.y) >= row_y
+                                                        && f32::from(position.y) < row_y + row_h
+                                                })
+                                            {
                                                 let mut link_ranges = cell_decoration
                                                     .inline_spans
                                                     .iter()
@@ -10191,7 +10586,16 @@ impl EditorElement {
                                                         span.kind
                                                             == crate::markdown::InlineKind::Link
                                                     })
-                                                    .map(|span| span.range.clone())
+                                                    .flat_map(|span| {
+                                                        std::iter::once(span.range.clone()).chain(
+                                                            expanded_link_url_range(
+                                                                &cell_decoration,
+                                                                span,
+                                                                &cell_content,
+                                                                &cell_active_ranges,
+                                                            ),
+                                                        )
+                                                    })
                                                     .collect::<Vec<_>>();
                                                 for wiki in &cell_decoration.wiki_links {
                                                     if editor.markdown_target_is_navigable(
@@ -12198,35 +12602,50 @@ impl EditorElement {
                 }
             }
 
-            // Link underlines when cmd is held
-            if editor.command_held {
+            // Link underlines follow the pointer's visual line, not every visible link.
+            if editor.command_held
+                && hovered_editor_position.is_some_and(|position| {
+                    f32::from(position.y) >= text_line_top
+                        && f32::from(position.y) < text_line_top + text_line_height
+                })
+            {
                 for span in &decoration.inline_spans {
                     if span.kind != crate::markdown::InlineKind::Link {
                         continue;
                     }
-                    let buf_start = span.range.start.min(line_content.len());
-                    let buf_end = span.range.end.min(line_content.len());
-                    let disp_start =
-                        helpers::buffer_to_display_offset(&buffer_to_display, buf_start);
-                    let disp_end = helpers::buffer_to_display_offset(&buffer_to_display, buf_end);
-                    for link_bounds in helpers::build_highlight_bounds(
-                        &display_text,
-                        &runs,
-                        wrapped,
-                        disp_start,
-                        disp_end,
-                        content_x,
-                        text_line_top,
-                        line_height,
-                        font_size,
-                        indent_px,
-                        0.0,
-                        letter_spacing,
-                        window,
-                    ) {
-                        push_link_underline(link_bounds, theme.link, &mut link_underlines);
-                        link_hitboxes
-                            .push(window.insert_hitbox(link_bounds, HitboxBehavior::Normal));
+                    for range in std::iter::once(span.range.clone()).chain(expanded_link_url_range(
+                        &decoration,
+                        span,
+                        line_content,
+                        &active_ranges,
+                    )) {
+                        let disp_start = helpers::buffer_to_display_offset(
+                            &buffer_to_display,
+                            range.start.min(line_content.len()),
+                        );
+                        let disp_end = helpers::buffer_to_display_offset(
+                            &buffer_to_display,
+                            range.end.min(line_content.len()),
+                        );
+                        for link_bounds in helpers::build_highlight_bounds(
+                            &display_text,
+                            &runs,
+                            wrapped,
+                            disp_start,
+                            disp_end,
+                            content_x,
+                            text_line_top,
+                            line_height,
+                            font_size,
+                            indent_px,
+                            0.0,
+                            letter_spacing,
+                            window,
+                        ) {
+                            push_link_underline(link_bounds, theme.link, &mut link_underlines);
+                            link_hitboxes
+                                .push(window.insert_hitbox(link_bounds, HitboxBehavior::Normal));
+                        }
                     }
                 }
 
@@ -12407,7 +12826,14 @@ impl EditorElement {
                         disp_start..disp_end,
                         &body_font,
                         &body_cjk_font,
-                        theme.link,
+                        if hovered_link_offset
+                            .and_then(|offset| offset.checked_sub(line_start_offset))
+                            .is_some_and(|column| footnote_reference.full_range.contains(&column))
+                        {
+                            link_hover_color
+                        } else {
+                            theme.link
+                        },
                         font_size,
                         editor.styles.editor.editor_superscript_scale_factor,
                         InlineOverlayVerticalAlign::Offset(-line_height * 0.14),
@@ -12418,6 +12844,10 @@ impl EditorElement {
                         line_height,
                     );
                     if editor.command_held
+                        && hovered_editor_position.is_some_and(|position| {
+                            f32::from(position.y) >= text_line_top
+                                && f32::from(position.y) < text_line_top + text_line_height
+                        })
                         && editor
                             .find_footnote_definition_line(&footnote_reference.label)
                             .is_some()

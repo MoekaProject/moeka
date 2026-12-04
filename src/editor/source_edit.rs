@@ -38,9 +38,24 @@ fn lookbehind_start(buffer: &Buffer, offset: usize) -> usize {
 #[derive(Clone, Copy)]
 pub(super) enum SourceAction<'a> {
     Insert(&'a str),
+    InsertLiteral(&'a str),
     Enter,
     Backspace,
+    BackspaceWithoutPair,
     Delete,
+    DeleteWithoutPair,
+}
+
+pub(super) fn auto_pairing_input(input: &str) -> bool {
+    let mut chars = input.chars();
+    let Some(ch) = chars.next() else {
+        return false;
+    };
+    chars.next().is_none()
+        && (pair(ch).is_some()
+            || marker(ch)
+            || matches!(ch, '\\' | '>')
+            || input_ime::is_auto_closing_delimiter(input))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,21 +102,30 @@ pub(super) fn plan(
     };
     match action {
         SourceAction::Insert(input) => insert(buffer, cursor, input, cache),
+        SourceAction::InsertLiteral(input) => replacement(cursor.selection_range(), input),
         SourceAction::Enter => paired_enter(buffer, cursor, cache)
             .unwrap_or_else(|| delegated(input_ime::source_enter_plan(buffer, cursor, cache))),
-        SourceAction::Backspace | SourceAction::Delete => {
+        SourceAction::Backspace
+        | SourceAction::BackspaceWithoutPair
+        | SourceAction::Delete
+        | SourceAction::DeleteWithoutPair => {
             if cursor.has_selection() {
                 return replacement(cursor.selection_range(), "");
             }
-            let backwards = matches!(action, SourceAction::Backspace);
+            let backwards = matches!(
+                action,
+                SourceAction::Backspace | SourceAction::BackspaceWithoutPair
+            );
             if let Some(edit) = empty_block_rollback(buffer, cursor.offset, cache) {
                 return edit;
             }
-            if let Some(edit) = empty_tag_delete(buffer, cursor.offset, backwards, cache) {
-                return edit;
-            }
-            if let Some(edit) = empty_pair_delete(buffer, cursor.offset, backwards, cache) {
-                return edit;
+            if matches!(action, SourceAction::Backspace | SourceAction::Delete) {
+                if let Some(edit) = empty_tag_delete(buffer, cursor.offset, backwards, cache) {
+                    return edit;
+                }
+                if let Some(edit) = empty_pair_delete(buffer, cursor.offset, backwards, cache) {
+                    return edit;
+                }
             }
             if backwards {
                 if let Some(edit) = input_ime::source_backspace_plan(buffer, cursor, cache) {

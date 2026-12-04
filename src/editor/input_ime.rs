@@ -2225,7 +2225,7 @@ pub(crate) fn missing_wiki_link_closer(text: &str, cursor_offset: usize) -> &'st
     }
 }
 
-fn is_auto_closing_delimiter(input: &str) -> bool {
+pub(super) fn is_auto_closing_delimiter(input: &str) -> bool {
     matches!(
         input,
         "]" | "}"
@@ -2331,7 +2331,7 @@ impl EditorView {
     }
 
     pub(crate) fn should_skip_auto_closing_delimiter(&self, new_text: &str) -> bool {
-        if !is_auto_closing_delimiter(new_text) {
+        if !self.app_settings.auto_pairing || !is_auto_closing_delimiter(new_text) {
             return false;
         }
 
@@ -2342,6 +2342,9 @@ impl EditorView {
     }
 
     pub(crate) fn auto_paired_backspace_range(&self) -> Option<Range<usize>> {
+        if !self.app_settings.auto_pairing {
+            return None;
+        }
         auto_paired_backspace_range(self.buffer.text(), self.cursor)
     }
 

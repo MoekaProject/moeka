@@ -2621,14 +2621,15 @@ impl EditorView {
                 self.runtime_profile_mouse_move_events.wrapping_add(1);
         }
         let toolbar_hover_changed = self.update_toolbar_corner_hover(event.position, cx);
-        let track_precise_hover_position = event.modifiers.secondary()
-            || self.editor_uses_horizontal_text_scroll()
-            || !self.code_block_hover_areas.is_empty()
-            || self.preview_overlay.is_some();
-        if track_precise_hover_position {
-            self.hovered_editor_position = Some(event.position);
-        } else {
-            self.hovered_editor_position = None;
+        let previous_hover_position = self.hovered_editor_position;
+        let previous_link_hovered =
+            previous_hover_position.is_some_and(|position| self.link_at_position(position, window));
+        self.hovered_editor_position = Some(event.position);
+        if event.modifiers.secondary()
+            || previous_link_hovered
+            || self.link_at_position(event.position, window)
+        {
+            cx.notify();
         }
         let dragging_scrollbar = self.update_editor_scrollbar_drag(event.position, cx);
         let dragging_code_block_scrollbar =
@@ -4788,6 +4789,36 @@ impl EditorView {
         self.pause_blinking(cx);
         cx.notify();
         true
+    }
+
+    pub(super) fn link_offset_at_position(
+        &self,
+        position: Point<Pixels>,
+        window: &mut Window,
+    ) -> usize {
+        self.table_click_areas
+            .iter()
+            .find(|(bounds, _, _, _)| bounds.contains(&position))
+            .and_then(|(bounds, table, row, col)| {
+                self.table_cell_hit_for_position(window, *table, *row, *col, bounds, position)
+                    .map(|(offset, _)| offset)
+            })
+            .unwrap_or_else(|| self.offset_for_position(position))
+    }
+
+    fn link_at_position(&self, position: Point<Pixels>, window: &mut Window) -> bool {
+        if self.layout_dirty {
+            return false;
+        }
+        let offset = self.link_offset_at_position(position, window);
+        let (line, column) = self.buffer.offset_to_line_col(offset);
+        self.decorations.get(line).is_some_and(|decoration| {
+            crate::markdown::link_target_at_column(decoration, column).is_some()
+                || decoration
+                    .footnote_references
+                    .iter()
+                    .any(|reference| reference.full_range.contains(&column))
+        })
     }
 
     pub(crate) fn offset_for_position(&self, position: Point<Pixels>) -> usize {

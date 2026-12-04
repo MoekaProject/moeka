@@ -2522,7 +2522,8 @@ impl EditorView {
             && !self.offset_in_code_context(self.cursor.offset)
         {
             let offset = self.cursor.offset;
-            if new_text == "["
+            if self.app_settings.auto_pairing
+                && new_text == "["
                 && self.buffer.text().get(offset.saturating_sub(2)..offset) == Some("[[")
             {
                 let closer = input_ime::missing_wiki_link_closer(self.buffer.text(), offset);

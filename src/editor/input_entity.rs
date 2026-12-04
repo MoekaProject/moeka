@@ -875,7 +875,13 @@ impl EntityInputHandler for EditorView {
             self.pending_code_fence = None;
             self.capture_slash_menu_anchor_before_edit();
             self.checkpoint_for_typing(new_text);
-            self.apply_source_action(source_edit::SourceAction::Insert(new_text));
+            self.apply_source_action(
+                if self.app_settings.auto_pairing || !source_edit::auto_pairing_input(new_text) {
+                    source_edit::SourceAction::Insert(new_text)
+                } else {
+                    source_edit::SourceAction::InsertLiteral(new_text)
+                },
+            );
             self.sync_markdown_completion_after_edit(new_text, cx);
             self.scroll_to_cursor();
             self.pause_blinking(cx);
@@ -968,7 +974,8 @@ impl EntityInputHandler for EditorView {
             return;
         }
 
-        if !self.source_mode
+        if self.app_settings.auto_pairing
+            && !self.source_mode
             && self.cursor.has_selection()
             && self.marked_range.is_none()
             && range_utf16.is_none()
@@ -1043,7 +1050,8 @@ impl EntityInputHandler for EditorView {
                     .get(range.clone())
                     .is_some_and(|text| text.contains(['=', '*', '_', '~', '`', '+'])));
 
-        if !self.source_mode
+        if self.app_settings.auto_pairing
+            && !self.source_mode
             && range.is_empty()
             && self.marked_range.is_none()
             && range_utf16.is_none()
@@ -1544,5 +1552,78 @@ impl EntityInputHandler for EditorView {
 impl Focusable for EditorView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
+    }
+}
+
+#[cfg(all(test, feature = "gpui-test-support"))]
+mod auto_pairing_tests {
+    use super::*;
+    use gpui::AppContext;
+
+    struct Harness;
+    impl gpui::Render for Harness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+            gpui::div()
+        }
+    }
+
+    #[gpui::test]
+    fn disabled_auto_pairing_inserts_literal_delimiters_in_both_modes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let editor = cx
+            .update(|cx| cx.new(|cx| EditorView::new_with_mode(cx, true, false, Some(""), false)));
+        let (_, window) = cx.add_window_view(|_, _| Harness);
+        for source_mode in [false, true] {
+            window.update(|window, cx| {
+                editor.update(cx, |editor, cx| {
+                    editor.source_mode = source_mode;
+                    editor.app_settings.auto_pairing = false;
+                    editor.buffer = crate::buffer::Buffer::from_text("");
+                    editor.cursor = crate::cursor::Cursor::new();
+                    editor.reparse();
+                    editor.replace_text_in_range(None, "(", window, cx);
+                    assert_eq!(editor.buffer.text(), "(");
+                    editor.replace_text_in_range(None, ")", window, cx);
+                    assert_eq!(editor.buffer.text(), "()");
+
+                    editor.buffer = crate::buffer::Buffer::from_text(")");
+                    editor.cursor.move_to(0, &editor.buffer);
+                    editor.reparse();
+                    editor.replace_text_in_range(None, ")", window, cx);
+                    assert_eq!(editor.buffer.text(), "))");
+
+                    editor.buffer = crate::buffer::Buffer::from_text("word");
+                    editor.cursor = crate::cursor::Cursor {
+                        offset: 4,
+                        anchor: 0,
+                    };
+                    editor.reparse();
+                    editor.replace_text_in_range(None, "(", window, cx);
+                    assert_eq!(editor.buffer.text(), "(");
+
+                    editor.buffer = crate::buffer::Buffer::from_text("()");
+                    editor.cursor.move_to(1, &editor.buffer);
+                    editor.reparse();
+                    editor.on_backspace(&crate::actions::Backspace, window, cx);
+                    assert_eq!(editor.buffer.text(), ")");
+
+                    if source_mode {
+                        editor.buffer = crate::buffer::Buffer::from_text("> **");
+                        editor.cursor.move_to(3, &editor.buffer);
+                        editor.reparse();
+                        editor.replace_text_in_range(None, " ", window, cx);
+                        assert_eq!(editor.buffer.text(), "> * ");
+                    }
+
+                    editor.buffer = crate::buffer::Buffer::from_text("");
+                    editor.cursor.move_to(0, &editor.buffer);
+                    editor.app_settings.auto_pairing = true;
+                    editor.reparse();
+                    editor.replace_text_in_range(None, "(", window, cx);
+                    assert_eq!(editor.buffer.text(), "()");
+                });
+            });
+        }
     }
 }

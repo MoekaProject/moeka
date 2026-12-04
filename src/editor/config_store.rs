@@ -541,6 +541,7 @@ mod tests {
             default_left_align: false,
             simple_mode: false,
             auto_save: false,
+            auto_pairing: true,
             attachment_location: "current_file".to_string(),
             attachment_folder: "attachments".to_string(),
             attachment_folder_template: Some("${folderName}/${fileName}".to_string()),

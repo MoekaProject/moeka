@@ -928,6 +928,14 @@ fn remote_input_placeholder(mode: &RemoteInputMode, language: UiLanguage) -> Str
 }
 
 impl EditorView {
+    fn record_remote_saved_text(&mut self, index: usize, text: String) {
+        let active = self.active_tab_id.as_deref() == Some(self.tabs[index].id.as_str());
+        self.tabs[index].history.saved_text = Some(text);
+        if active {
+            self.refresh_line_diff();
+        }
+    }
+
     pub(super) fn run_remote_sidebar_filter(
         &mut self,
         cancel: Arc<AtomicBool>,
@@ -5130,7 +5138,7 @@ impl EditorView {
                             editor.tabs[index].is_remote = true;
                             editor.tabs[index].path = None;
                             editor.tabs[index].is_deleted = false;
-                            editor.tabs[index].history.saved_text = Some(text.clone());
+                            editor.record_remote_saved_text(index, text.clone());
                             editor.tabs[index].remote_binding_lost = false;
                             editor.tabs[index].remote = Some(config_store::RemoteTabState {
                                 peer_scope: prior_state.peer_scope,
@@ -5352,7 +5360,9 @@ impl EditorView {
                             let live_text = (editor.active_tab_id.as_deref() == Some(&tab_id))
                                 .then(|| editor.buffer.text() == content);
                             let mut unchanged = false;
-                            if let Some(tab) = editor.tabs.iter_mut().find(|tab| tab.id == tab_id) {
+                            if let Some(index) = editor.tabs.iter().position(|tab| tab.id == tab_id)
+                            {
+                                let tab = &mut editor.tabs[index];
                                 tab.title = resource
                                     .path
                                     .file_name()
@@ -5375,11 +5385,11 @@ impl EditorView {
                                     pending_resource: None,
                                     line_ending_crlf: prior_state.line_ending_crlf,
                                 });
-                                tab.history.saved_text = Some(content.clone());
                                 if live_text.unwrap_or_else(|| tab.snapshot.text == content) {
                                     tab.is_dirty = false;
                                     unchanged = true;
                                 }
+                                editor.record_remote_saved_text(index, content.clone());
                             }
                             if unchanged {
                                 editor.clear_temp_file_for_tab(&tab_id);
@@ -8461,6 +8471,37 @@ mod tests {
         assert!(!remote_uses_crlf("a\r\nb\n"));
         assert_eq!(serialize_remote_text("a\r\nb\n", true), b"a\r\nb\r\n");
         assert_eq!(serialize_remote_text("a\nb\n", false), b"a\nb\n");
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn remote_save_updates_active_diff_baseline(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let editor =
+                cx.new(|cx| EditorView::new_with_mode(cx, true, false, Some("before\n"), false));
+            editor.update(cx, |editor, _| {
+                let index = editor.active_tab_index().unwrap();
+                editor.tabs[index].file_kind = Some(FileKind::Markdown);
+                editor.tabs[index].is_remote = true;
+                editor.tabs[index].history.saved_text = Some("before\n".into());
+                editor.buffer.replace(0..editor.buffer.len(), "after\n");
+                editor.refresh_line_diff();
+                assert!(!editor.line_diff.hunks.is_empty());
+
+                editor.record_remote_saved_text(index, "after\n".into());
+                assert!(editor.line_diff.hunks.is_empty());
+
+                editor.buffer.replace(0..editor.buffer.len(), "newer\n");
+                editor.refresh_line_diff();
+                assert_eq!(
+                    editor.tabs[index].history.saved_text.as_deref(),
+                    Some("after\n")
+                );
+                assert!(!editor.line_diff.hunks.is_empty());
+                editor.record_remote_saved_text(index, "after\n".into());
+                assert!(!editor.line_diff.hunks.is_empty());
+            });
+        });
     }
 
     #[cfg(feature = "gpui-test-support")]

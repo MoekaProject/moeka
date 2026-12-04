@@ -186,6 +186,8 @@ pub(crate) struct AppSettings {
     pub simple_mode: bool,
     #[serde(default)]
     pub auto_save: bool,
+    #[serde(default = "default_auto_pairing")]
+    pub auto_pairing: bool,
     #[serde(default = "default_attachment_location")]
     pub attachment_location: String,
     #[serde(default = "default_attachment_folder")]
@@ -374,6 +376,10 @@ fn default_sidebar_always_dark() -> bool {
     true
 }
 
+fn default_auto_pairing() -> bool {
+    true
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
@@ -412,6 +418,7 @@ impl Default for AppSettings {
             default_left_align: false,
             simple_mode: default_simple_mode(),
             auto_save: false,
+            auto_pairing: default_auto_pairing(),
             attachment_location: default_attachment_location(),
             attachment_folder: default_attachment_folder(),
             attachment_folder_template: None,
@@ -807,6 +814,18 @@ pub(crate) fn theme_kind_to_string(kind: ThemeKind) -> String {
 mod tests {
     use super::{AppSettings, MinimapPosition, theme_kind_to_string};
     use crate::editor::workspace_strip::WorkspaceKey;
+
+    #[test]
+    fn auto_pairing_defaults_on_and_persists_off() {
+        let legacy: AppSettings = serde_yaml::from_str("{}").unwrap();
+        assert!(legacy.auto_pairing);
+        let disabled: AppSettings = serde_yaml::from_str("auto_pairing: false").unwrap();
+        assert!(!disabled.auto_pairing);
+        let restored: AppSettings =
+            serde_yaml::from_str(&serde_yaml::to_string(&disabled).unwrap()).unwrap();
+        assert!(!restored.auto_pairing);
+    }
+
     #[test]
     fn remote_stars_round_trip_authorities_and_native_units_without_local_paths() {
         use moeka_fs::path::{FilesystemId, NativePath, ResourcePath};

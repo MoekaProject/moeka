@@ -1310,7 +1310,11 @@ impl EditorView {
             self.pending_code_fence = None;
             self.checkpoint();
             if self.active_file_kind().is_some_and(FileKind::is_markdown) {
-                self.apply_source_action(source_edit::SourceAction::Backspace);
+                self.apply_source_action(if self.app_settings.auto_pairing {
+                    source_edit::SourceAction::Backspace
+                } else {
+                    source_edit::SourceAction::BackspaceWithoutPair
+                });
             } else if self.has_extra_cursors() {
                 self.multi_cursor_backspace();
             } else if let Some(range) = self.auto_paired_backspace_range() {
@@ -1563,7 +1567,11 @@ impl EditorView {
             self.pending_code_fence = None;
             self.checkpoint();
             if self.active_file_kind().is_some_and(FileKind::is_markdown) {
-                self.apply_source_action(source_edit::SourceAction::Delete);
+                self.apply_source_action(if self.app_settings.auto_pairing {
+                    source_edit::SourceAction::Delete
+                } else {
+                    source_edit::SourceAction::DeleteWithoutPair
+                });
             } else if self.has_extra_cursors() {
                 self.multi_cursor_delete();
             } else {
