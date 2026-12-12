@@ -1322,25 +1322,6 @@ impl EditorView {
 
         let mut tree_items: Vec<AnyElement> = Vec::new();
 
-        if let Some(error) = &self.sidebar_error {
-            tree_items.push(
-                crate::ui::typography::label(
-                    crate::style::TextStyle::new(
-                        f32::from(px(self.scaled(ss.sidebar_error_font_size_px))),
-                        ss.sidebar_error_text_color,
-                    ),
-                    1.0,
-                )
-                .w_full()
-                .px(px(self.scaled(ss.sidebar_error_padding_x_px)))
-                .py(px(self.scaled(ss.sidebar_error_padding_y_px)))
-                .child(format!(
-                    "{}: {error}",
-                    self.t(crate::i18n::TextKey::FileOperationFailed)
-                ))
-                .into_any_element(),
-            );
-        }
         if has_root {
             let create_parent = if self.sidebar_edit_in_file_list {
                 None

@@ -73,9 +73,21 @@ impl EditorView {
     pub(crate) fn on_open_file_dialog(
         &mut self,
         _: &OpenFileDialog,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.remote_session_active() {
+            self.open_remote_path_picker(
+                super::remote::RemoteInputMode::Open(
+                    self.remote_generation,
+                    self.current_pane_id(),
+                ),
+                String::new(),
+                window,
+                cx,
+            );
+            return;
+        }
         #[cfg(not(target_os = "macos"))]
         let title = self.t(crate::i18n::TextKey::OpenFile).to_string();
         cx.spawn(async move |this, cx| {

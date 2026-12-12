@@ -1799,6 +1799,7 @@ impl EditorView {
         let (display_title, is_heading) = self.tab_display_title(tab);
         let (display_title_start, display_title_end) =
             middle_ellipsize_parts(&display_title, TAB_TITLE_MAX_DISPLAY_UNITS);
+        let has_file = tab_resource_path(tab).is_some();
         let tooltip_text = tab_tooltip_text(tab, &display_title);
 
         let label = crate::ui::decoration::file_name(
@@ -1829,9 +1830,10 @@ impl EditorView {
             let (base, suffix) = split_file_name_for_display(&display_title_start);
             label
                 .child(crate::ui::decoration::file_name_base(base.to_string()))
-                .when_some(suffix.filter(|_| tab.path.is_some()), |this, suffix| {
+                .when_some(suffix.filter(|_| has_file), |this, suffix| {
                     this.child(
                         div()
+                            .debug_selector(|| "tab-title-suffix".into())
                             .flex_none()
                             .whitespace_nowrap()
                             .opacity(ts.tab_item_suffix_opacity)
@@ -1863,10 +1865,12 @@ impl EditorView {
             .into_any_element();
         }
 
-        if let Some(path) = tab.path.as_ref()
-            && let Some(label) = file_kind_badge_text(path)
-        {
+        let name = tab_resource_path(tab)
+            .and_then(|path| path.file_name())
+            .map(|name| name.to_string());
+        if let Some(label) = name.as_deref().and_then(file_kind_badge_text_for_name) {
             return crate::ui::typography::badge(self.styles.tab_badge(), self.ui_scale)
+                .debug_selector(|| "tab-file-kind-badge".into())
                 .min_w(px(self.scaled(ts.tab_item_badge_min_width_px)))
                 .h(px(self.scaled(ts.tab_item_badge_height_px)))
                 .opacity(opacity)
@@ -1874,10 +1878,9 @@ impl EditorView {
                 .into_any_element();
         }
 
-        if tab
-            .path
-            .as_ref()
-            .is_some_and(|path| !file_kind_has_indicator(path))
+        if name
+            .as_deref()
+            .is_some_and(|name| !file_kind_has_indicator_for_name(name))
         {
             return div()
                 .w(icon_size)
@@ -3121,11 +3124,21 @@ fn middle_ellipsize_parts(text: &str, max_display_units: usize) -> (String, Opti
     )
 }
 
-fn tab_tooltip_text(tab: &OpenTab, title: &str) -> String {
-    tab.path
+fn tab_resource_path(tab: &OpenTab) -> Option<moeka_fs::path::NativePath> {
+    tab.remote
         .as_ref()
-        .and_then(|path| path.file_name())
-        .map(|file_name| format!("{title}\n{}", file_name.to_string_lossy()))
+        .and_then(|state| state.resource.as_ref())
+        .map(|resource| resource.path.clone())
+        .or_else(|| {
+            tab.path
+                .as_deref()
+                .map(moeka_fs::path::NativePath::from_local)
+        })
+}
+
+fn tab_tooltip_text(tab: &OpenTab, title: &str) -> String {
+    tab_resource_path(tab)
+        .map(|path| format!("{title}\n{path}"))
         .unwrap_or_else(|| title.to_string())
 }
 
@@ -3710,6 +3723,77 @@ mod tests {
 
     #[cfg(feature = "gpui-test-support")]
     #[gpui::test]
+    fn remote_and_local_file_tabs_show_the_same_suffix_and_kind_badge(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{AppContext as _, Entity, Render, Subscription};
+        use moeka_fs::path::{FilesystemId, NativePath, ResourcePath};
+
+        struct TabHarness(Entity<EditorView>, Subscription);
+        impl Render for TabHarness {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let _ = &self.1;
+                self.0.update(cx, |editor, cx| {
+                    editor.render_tab(editor.current_pane_id(), &editor.tabs[0], cx)
+                })
+            }
+        }
+        let editor = cx.update(|cx| {
+            cx.new(|cx| {
+                let mut editor = EditorView::new_with_mode(cx, true, false, Some(""), false);
+                editor.tabs[0] = EditorView::build_file_tab(
+                    "file".into(),
+                    Path::new("/notes/draft.rs"),
+                    b"fn main() {}",
+                    false,
+                    false,
+                );
+                editor.active_tab_id = Some("file".into());
+                editor
+            })
+        });
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            TabHarness(editor.clone(), cx.observe(&editor, |_, _, cx| cx.notify()))
+        });
+        let local_suffix = cx.debug_bounds("tab-title-suffix").unwrap().size;
+        let local_badge = cx.debug_bounds("tab-file-kind-badge").unwrap().size;
+        cx.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                let root = ResourcePath {
+                    filesystem: FilesystemId::Ssh([7; 32]),
+                    path: NativePath::unix_absolute("/notes").unwrap(),
+                };
+                let tab = &mut editor.tabs[0];
+                tab.path = None;
+                tab.is_remote = true;
+                tab.title = "draft.rs".into();
+                tab.remote = Some(config_store::RemoteTabState {
+                    peer_scope: None,
+                    destination: "dev-host".into(),
+                    config_file: None,
+                    root: root.clone(),
+                    resource: Some(root.join_child("draft.rs").unwrap()),
+                    revision: None,
+                    save_uncertain: false,
+                    pending_resource: None,
+                    line_ending_crlf: false,
+                });
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.debug_bounds("tab-title-suffix").unwrap().size,
+            local_suffix
+        );
+        assert_eq!(
+            cx.debug_bounds("tab-file-kind-badge").unwrap().size,
+            local_badge
+        );
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
     fn tab_titles_update_live_and_render_at_content_dependent_bounded_widths(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -3889,9 +3973,37 @@ mod tests {
     }
 
     #[test]
-    fn tab_tooltip_shows_title_above_file_name() {
+    fn tab_tooltip_shows_title_above_local_and_remote_paths() {
+        use moeka_fs::path::{FilesystemId, NativePath, ResourcePath};
+
         let tab = closed_editor_tab("# Heading", Some(PathBuf::from("/notes/draft.md")));
-        assert_eq!(tab_tooltip_text(&tab, "Heading"), "Heading\ndraft.md");
+        assert_eq!(
+            tab_tooltip_text(&tab, "Heading"),
+            "Heading\n/notes/draft.md"
+        );
+        let mut remote = closed_editor_tab("# Heading", None);
+        remote.is_remote = true;
+        let root = ResourcePath {
+            filesystem: FilesystemId::Ssh([7; 32]),
+            path: NativePath::unix_absolute("/notes").unwrap(),
+        };
+        remote.remote = Some(config_store::RemoteTabState {
+            peer_scope: None,
+            destination: "dev-host".into(),
+            config_file: None,
+            root: root.clone(),
+            resource: Some(root.join_child("draft.md").unwrap()),
+            revision: None,
+            save_uncertain: false,
+            pending_resource: None,
+            line_ending_crlf: false,
+        });
+        assert_eq!(
+            tab_tooltip_text(&remote, "Heading"),
+            "Heading\n/notes/draft.md"
+        );
+        remote.remote.as_mut().unwrap().resource = None;
+        assert_eq!(tab_tooltip_text(&remote, "Untitled"), "Untitled");
         assert_eq!(
             tab_tooltip_text(&closed_editor_tab("Untitled", None), "Untitled"),
             "Untitled"

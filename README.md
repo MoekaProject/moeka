@@ -21,7 +21,7 @@ Moeka is a local-first Markdown editor built with Rust and GPUI for macOS, Windo
 
 ## Install on macOS
 
-For the macOS app via Homebrew:
+Install the latest stable macOS app from the official Homebrew tap:
 
 ```sh
 brew tap --custom-remote MoekaProject/moeka https://github.com/MoekaProject/moeka

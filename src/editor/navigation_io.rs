@@ -405,7 +405,19 @@ pub(super) fn import_resources(
     fs_task::check_deadline()?;
     let access = policy.access(bookmark);
     fs_task::check_deadline()?;
-    let policy = access.policy();
+    let mut policy = access.policy().clone();
+    let root = if root.as_os_str().is_empty() {
+        if policy.path_style == attachments::AttachmentPathStyle::Shortest {
+            // Standalone documents have no workspace index to resolve shortened links.
+            policy.path_style = attachments::AttachmentPathStyle::Relative;
+        }
+        current_file
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .ok_or_else(|| anyhow::anyhow!(crate::i18n::runtime::RuntimeText::ParentMissing))?
+    } else {
+        root
+    };
     if policy.location == attachments::AttachmentLocation::ExternalFolder {
         fs_task::check_deadline()?;
         fs::metadata(&policy.folder)
@@ -972,6 +984,134 @@ mod tests {
             .unwrap();
         assert_eq!(imported.len(), 1);
         assert_eq!(fs::read(imported[0].path()).unwrap(), bytes);
+    }
+
+    #[test]
+    fn standalone_clipboard_image_uses_document_directory_for_workspace_attachments() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("current.md");
+        let image_path = temp.path().join("clipboard.png");
+        image::RgbaImage::new(1, 1).save(&image_path).unwrap();
+        let bytes = fs::read(image_path).unwrap();
+        let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes.clone());
+        let mut policy = import_policy();
+        policy.folder_template = Some("attachments".into());
+
+        let insertion =
+            import_resources(policy, "", Path::new(""), &source, vec![image], Vec::new())
+                .unwrap()
+                .unwrap();
+        assert!(insertion.starts_with("![](attachments/"));
+        let imported = fs::read_dir(temp.path().join("attachments"))
+            .unwrap()
+            .collect::<io::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(imported.len(), 1);
+        assert_eq!(fs::read(imported[0].path()).unwrap(), bytes);
+    }
+
+    #[test]
+    fn standalone_attachment_links_resolve_for_each_path_style() {
+        for path_style in ["relative", "workspace_absolute", "shortest", "file_url"] {
+            let temp = tempfile::tempdir().unwrap();
+            let source = temp.path().join("current.md");
+            let original = temp.path().join("source.png");
+            image::RgbaImage::new(1, 1).save(&original).unwrap();
+            let bytes = fs::read(&original).unwrap();
+            let policy = attachments::AttachmentPolicy::from_settings(
+                "workspace_folder",
+                "attachments",
+                "",
+                "markdown",
+                path_style,
+                false,
+            );
+            let insertion = import_resources(
+                policy,
+                "",
+                Path::new(""),
+                &source,
+                Vec::new(),
+                vec![original],
+            )
+            .unwrap()
+            .unwrap();
+            let target = insertion
+                .strip_prefix("![](")
+                .and_then(|value| value.strip_suffix(')'))
+                .unwrap();
+            assert_eq!(
+                read_document_image_bytes(target, Some(&source), Path::new(""), &[]).unwrap(),
+                bytes,
+                "path style: {path_style}"
+            );
+        }
+    }
+
+    #[test]
+    fn standalone_dropped_attachment_uses_document_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("current.md");
+        let original = temp.path().join("source.pdf");
+        fs::write(&original, b"document").unwrap();
+        let insertion = import_resources(
+            import_policy(),
+            "",
+            Path::new(""),
+            &source,
+            Vec::new(),
+            vec![original],
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(insertion, "[source.pdf](assets/source.pdf)");
+        assert_eq!(
+            fs::read(temp.path().join("assets/source.pdf")).unwrap(),
+            b"document"
+        );
+    }
+
+    #[test]
+    fn attachment_import_does_not_replace_an_existing_workspace_with_the_document_parent() {
+        let workspace = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let source = outside.path().join("current.md");
+        let original = outside.path().join("source.pdf");
+        fs::write(&original, b"document").unwrap();
+        let error = import_resources(
+            import_policy(),
+            "",
+            workspace.path(),
+            &source,
+            Vec::new(),
+            vec![original],
+        );
+        assert!(error.is_err());
+        assert!(!workspace.path().join("assets").exists());
+        assert!(!outside.path().join("assets").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn standalone_attachment_template_rejects_symlink_outside_document_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let source = temp.path().join("current.md");
+        let original = temp.path().join("source.pdf");
+        fs::write(&original, b"document").unwrap();
+        std::os::unix::fs::symlink(outside.path(), temp.path().join("attachments")).unwrap();
+        let mut policy = import_policy();
+        policy.folder_template = Some("attachments".into());
+        let result = import_resources(
+            policy,
+            "",
+            Path::new(""),
+            &source,
+            Vec::new(),
+            vec![original],
+        );
+        assert!(result.is_err());
+        assert!(!outside.path().join("source.pdf").exists());
     }
 
     #[test]

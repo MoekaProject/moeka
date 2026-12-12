@@ -121,17 +121,16 @@ fn seed_directory_counts(
 
 impl EditorView {
     pub(super) fn report_optional_fs_error(
-        &self,
+        &mut self,
         operation: &'static str,
         path: &Path,
         error: &std::io::Error,
         cx: &mut Context<Self>,
     ) {
         if file_watch::error_notification_due(operation, path) {
-            eprintln!(
-                "{}",
-                crate::platform::fs_task::format_error(operation, path, error)
-            );
+            let message = crate::platform::fs_task::format_error(operation, path, error);
+            eprintln!("{message}");
+            self.notify_diagnostic(message, cx);
             let root = self.sidebar_root.clone();
             let epoch = self.sidebar_directory_epoch;
             cx.spawn(async move |this, cx| {
@@ -666,6 +665,27 @@ mod tests {
     use std::time::SystemTime;
 
     use super::{SidebarSortMode, load_sidebar_directory};
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn optional_sidebar_errors_notify_without_repeated_messages(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("unavailable.md");
+        let editor = cx.update(|cx| {
+            cx.new(|cx| super::EditorView::new_with_mode(cx, true, false, Some(""), false))
+        });
+        editor.update(cx, |editor, cx| {
+            let error = std::io::Error::other("preview failed");
+            editor.report_optional_fs_error("Read file list preview", &path, &error, cx);
+            editor.report_optional_fs_error("Read file list preview", &path, &error, cx);
+            assert_eq!(editor.notifications.len(), 1);
+            let message = &editor.notifications[0].message;
+            assert!(message.contains("unavailable.md"));
+            assert!(message.contains("preview failed"));
+        });
+    }
 
     #[test]
     fn sidebar_error_identity_does_not_depend_on_translated_text() {

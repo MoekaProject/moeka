@@ -6616,7 +6616,11 @@ impl EditorView {
         cx.notify();
     }
 
-    pub(crate) fn save_and_close_dialog(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn save_and_close_dialog(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(dialog) = self.dialog.take() else {
             return;
         };
@@ -6624,6 +6628,52 @@ impl EditorView {
             DialogAction::CloseTabUnsaved { ref tab_id }
             | DialogAction::SaveAndCloseTab { ref tab_id } => {
                 let tab_id = tab_id.clone();
+                let remote_tab = self
+                    .all_tabs()
+                    .find(|tab| tab.id == tab_id && tab.is_remote)
+                    .map(|tab| {
+                        (
+                            tab.remote_binding_lost,
+                            tab.remote.as_ref().and_then(|state| state.resource.clone()),
+                            tab.title.clone(),
+                        )
+                    });
+                if let Some((binding_lost, resource, title)) = remote_tab {
+                    if binding_lost || self.remote_workspace.is_none() {
+                        self.workspace_close = None;
+                        self.pending_close_tab_ids.clear();
+                        self.notify_error(
+                            crate::i18n::remote_text(self.ui_language, "remote_binding_lost"),
+                            cx,
+                        );
+                        self.restore_tab_after_close(cx);
+                        return;
+                    }
+                    let root = &self.remote_workspace.as_ref().unwrap().root.path;
+                    let initial = if let Some(resource) = resource.as_ref() {
+                        remote::remote_utf8_path(&resource.path).map(str::to_string)
+                    } else {
+                        remote::remote_utf8_path(root)
+                            .map(|root| format!("{}/{}.md", root.trim_end_matches('/'), title))
+                    };
+                    let Some(initial) = initial else {
+                        self.workspace_close = None;
+                        self.pending_close_tab_ids.clear();
+                        self.notify_error(
+                            crate::i18n::remote_text(self.ui_language, "directory_response_error"),
+                            cx,
+                        );
+                        self.restore_tab_after_close(cx);
+                        return;
+                    };
+                    self.open_remote_path_picker(
+                        remote::RemoteInputMode::SaveAs(tab_id, true, self.remote_generation),
+                        initial,
+                        window,
+                        cx,
+                    );
+                    return;
+                }
                 let Some(owner) = self.pane_id_for_tab(&tab_id) else {
                     self.pending_close_tab_ids.clear();
                     self.restore_tab_after_close(cx);
@@ -7697,8 +7747,8 @@ impl EditorView {
                                     )
                                     .child(save_label.unwrap_or_default())
                                     .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            this.save_and_close_dialog(cx);
+                                        |this, _, window, cx| {
+                                            this.save_and_close_dialog(window, cx);
                                         },
                                     )),
                                 )
@@ -12630,12 +12680,6 @@ pub(crate) fn file_kind_badge_text(path: &Path) -> Option<String> {
     path.file_name()
         .and_then(|name| name.to_str())
         .and_then(file_kind_badge_text_for_name)
-}
-
-pub(crate) fn file_kind_has_indicator(path: &Path) -> bool {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(file_kind_has_indicator_for_name)
 }
 
 pub(crate) fn file_kind_badge_text_for_name(name: &str) -> Option<String> {

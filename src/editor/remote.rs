@@ -131,6 +131,13 @@ pub(super) fn remote_native_path(path: &Path) -> NativePath {
     }
 }
 
+pub(super) fn remote_utf8_path(path: &NativePath) -> Option<&str> {
+    match path {
+        NativePath::Unix(bytes) => std::str::from_utf8(bytes).ok(),
+        NativePath::Windows(_) => None,
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct RemoteQuickOpenResult {
     pub resource: ResourcePath,
@@ -221,6 +228,18 @@ pub(crate) struct RemoteWorkspace {
     document_refresh_running: bool,
 }
 
+impl RemoteWorkspace {
+    fn record_error(&mut self, message: String) -> Option<String> {
+        let changed = self.error.as_ref() != Some(&message);
+        self.error = Some(message.clone());
+        changed.then(|| format!("{} {}: {message}", self.destination, self.root.path))
+    }
+
+    fn diagnostic(&self, message: &str) -> String {
+        format!("{} {}: {message}", self.destination, self.root.path)
+    }
+}
+
 /// A saved SSH workspace that has not connected yet; `extra` indexes
 /// `ssh_restore_more`, `None` is the primary entry.
 #[derive(Clone)]
@@ -234,7 +253,8 @@ struct PendingSshWorkspace {
 #[derive(Clone)]
 pub(crate) enum RemoteInputMode {
     Connect,
-    SaveAs(String),
+    Open(u64, pane::PaneId),
+    SaveAs(String, bool, u64),
 }
 
 pub(crate) struct RemoteInput {
@@ -263,6 +283,7 @@ pub(crate) enum RemoteSidebarEditMode {
 pub(crate) struct SshHostPicker {
     hosts: Vec<String>,
     selected_index: usize,
+    selection_navigated: bool,
     scroll_handle: gpui::ScrollHandle,
     destination: Option<String>,
     config_file: Option<PathBuf>,
@@ -923,11 +944,43 @@ fn parse_ssh_endpoint(value: &str) -> Option<(String, Option<u16>)> {
 fn remote_input_placeholder(mode: &RemoteInputMode, language: UiLanguage) -> String {
     match mode {
         RemoteInputMode::Connect => crate::i18n::remote_text(language, "host_placeholder"),
-        RemoteInputMode::SaveAs(_) => crate::i18n::remote_text(language, "save_as_placeholder"),
+        RemoteInputMode::Open(..) => {
+            crate::i18n::translate(language, crate::i18n::TextKey::OpenFile).to_string()
+        }
+        RemoteInputMode::SaveAs(..) => crate::i18n::remote_text(language, "save_as_placeholder"),
     }
 }
 
 impl EditorView {
+    pub(super) fn open_remote_path_picker(
+        &mut self,
+        mode: RemoteInputMode,
+        initial: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(workspace) = self.remote_workspace.as_ref() else {
+            self.notify_error(
+                crate::i18n::remote_text(self.ui_language, "not_connected"),
+                cx,
+            );
+            return;
+        };
+        let Some(root) = remote_utf8_path(&workspace.root.path) else {
+            self.notify_error(
+                crate::i18n::remote_text(self.ui_language, "directory_response_error"),
+                cx,
+            );
+            return;
+        };
+        let initial = if initial.is_empty() {
+            format!("{}/", root.trim_end_matches('/'))
+        } else {
+            initial
+        };
+        self.open_remote_input(mode, initial, window, cx);
+    }
+
     fn record_remote_saved_text(&mut self, index: usize, text: String) {
         let active = self.active_tab_id.as_deref() == Some(self.tabs[index].id.as_str());
         self.tabs[index].history.saved_text = Some(text);
@@ -1026,7 +1079,12 @@ impl EditorView {
                         workspace.error = None;
                     }
                     Ok(None) => return,
-                    Err(error) => workspace.error = Some(error.to_string()),
+                    Err(error) => {
+                        let message = format!("{}: {error}", root.path);
+                        if let Some(message) = workspace.record_error(message) {
+                            editor.notify_diagnostic(message, cx);
+                        }
+                    }
                 }
                 cx.notify();
             })
@@ -1918,17 +1976,17 @@ impl EditorView {
             if self.quick_open_visible {
                 self.close_quick_open(window, cx);
             }
+        }
+        if matches!(mode, RemoteInputMode::Connect) || self.command_origin.is_none() {
             self.capture_command_origin(window, cx);
         }
         self.remote_input_generation = self.remote_input_generation.wrapping_add(1);
         let is_connect = matches!(mode, RemoteInputMode::Connect);
         let mut styles = self.quick_open_text_input_styles();
-        if is_connect {
-            let placeholder_alpha = (styles.text_input_placeholder_color.a * 0.55).clamp(0.0, 1.0);
-            styles.text_input_placeholder_color =
-                crate::theme::with_alpha(styles.text_input_placeholder_color, placeholder_alpha);
-            styles.text_input_focus_placeholder_color = Some(styles.text_input_placeholder_color);
-        }
+        let placeholder_alpha = (styles.text_input_placeholder_color.a * 0.55).clamp(0.0, 1.0);
+        styles.text_input_placeholder_color =
+            crate::theme::with_alpha(styles.text_input_placeholder_color, placeholder_alpha);
+        styles.text_input_focus_placeholder_color = Some(styles.text_input_placeholder_color);
         let placeholder = remote_input_placeholder(&mode, self.ui_language);
         let editor = cx.new(|cx| {
             let mut input = crate::text_input::TextInput::new(styles, &placeholder, cx);
@@ -1949,6 +2007,7 @@ impl EditorView {
                         input.error = None;
                         if let Some(picker) = input.ssh_picker.as_mut() {
                             picker.selected_index = 0;
+                            picker.selection_navigated = false;
                             picker.scroll_handle.scroll_to_item(0);
                         }
                     }
@@ -1967,12 +2026,23 @@ impl EditorView {
         .detach();
         let focus_handle = editor.read(cx).focus_handle.clone();
         window.focus(&focus_handle);
-        self.remote_input = Some(RemoteInput {
-            editor,
-            ssh_picker: is_connect.then(|| SshHostPicker {
+        let picker = if is_connect {
+            Some(SshHostPicker {
                 loading: true,
                 ..Default::default()
-            }),
+            })
+        } else {
+            self.remote_workspace
+                .as_ref()
+                .map(|workspace| SshHostPicker {
+                    destination: Some(workspace.destination.clone()),
+                    browsing_filesystem: Some(workspace.background_filesystem.clone()),
+                    ..Default::default()
+                })
+        };
+        self.remote_input = Some(RemoteInput {
+            editor,
+            ssh_picker: picker,
             mode,
             error: None,
         });
@@ -2010,11 +2080,22 @@ impl EditorView {
                 });
             })
             .detach();
+        } else {
+            self.queue_ssh_directory_query(cx);
         }
         cx.notify();
     }
 
     pub(crate) fn cancel_remote_input(&mut self, cx: &mut Context<Self>) {
+        if self
+            .remote_input
+            .as_ref()
+            .is_some_and(|input| matches!(input.mode, RemoteInputMode::SaveAs(_, true, _)))
+        {
+            self.workspace_close = None;
+            self.pending_close_tab_ids.clear();
+            self.restore_tab_after_close(cx);
+        }
         if self
             .remote_input
             .as_ref()
@@ -2052,6 +2133,7 @@ impl EditorView {
         };
         picker.selected_index = (picker.selected_index as isize + delta)
             .clamp(0, count.saturating_sub(1) as isize) as usize;
+        picker.selection_navigated = count > 0;
         picker.scroll_handle.scroll_to_item(picker.selected_index);
         self.update_ssh_completion(cx);
         cx.notify();
@@ -2095,6 +2177,7 @@ impl EditorView {
         input
             .editor
             .update(cx, |input, cx| input.set_completion(&value, None, cx));
+        let include_files = !matches!(input.mode, RemoteInputMode::Connect);
         let Some((parent, prefix)) = ssh_directory_query(&value) else {
             return;
         };
@@ -2152,19 +2235,23 @@ impl EditorView {
                         if !name.starts_with(&prefix) {
                             continue;
                         }
-                        if !entry.metadata.is_dir {
-                            if !entry.metadata.is_symlink {
-                                continue;
-                            }
+                        let is_dir = if entry.metadata.is_dir {
+                            true
+                        } else if entry.metadata.is_symlink {
                             match filesystem.metadata(&entry.resource.path, true) {
-                                Ok(metadata) if metadata.is_dir => {}
-                                Ok(_) => continue,
+                                Ok(metadata) => metadata.is_dir,
                                 Err(error) if error.kind == "NotFound" => continue,
                                 Err(error) => return Err(fs_error(error)),
                             }
+                        } else {
+                            false
+                        };
+                        if !is_dir && !include_files {
+                            continue;
                         }
                         let slash = if parent == "/" { "" } else { "/" };
-                        paths.push(format!("{parent}{slash}{name}/"));
+                        let suffix = if is_dir { "/" } else { "" };
+                        paths.push(format!("{parent}{slash}{name}{suffix}"));
                     }
                     Ok(paths)
                 },
@@ -2383,10 +2470,25 @@ impl EditorView {
         let Some(input) = self.remote_input.as_ref() else {
             return;
         };
-        let value = input.editor.read(cx).text().trim().to_string();
+        let value = input.editor.read(cx).text().to_string();
+        let selection = input
+            .ssh_picker
+            .as_ref()
+            .filter(|picker| picker.selection_navigated)
+            .and_then(|picker| picker.directories.get(picker.selected_index).cloned());
         let mode = input.mode.clone();
+        let value = if matches!(mode, RemoteInputMode::Connect) {
+            value
+        } else {
+            selection.unwrap_or(value)
+        };
+        if !matches!(mode, RemoteInputMode::Connect) && value.ends_with('/') {
+            self.select_ssh_directory(value, cx);
+            return;
+        }
         match mode {
             RemoteInputMode::Connect => {
+                let value = value.trim();
                 let Some(picker) = input.ssh_picker.as_ref() else {
                     return;
                 };
@@ -2399,14 +2501,62 @@ impl EditorView {
                         picker.config_file.clone(),
                         cx,
                     );
-                } else if let Some(host) = ssh_host_choices(&picker.hosts, &value)
+                } else if let Some(host) = ssh_host_choices(&picker.hosts, value)
                     .get(picker.selected_index)
                     .cloned()
                 {
                     self.select_ssh_host(host, cx);
                 }
             }
-            RemoteInputMode::SaveAs(tab_id) => self.save_remote_as(&tab_id, value, cx),
+            RemoteInputMode::Open(generation, pane) => {
+                if self.remote_generation != generation {
+                    self.notify_error(
+                        crate::i18n::remote_text(self.ui_language, "wrong_connection"),
+                        cx,
+                    );
+                    return;
+                }
+                if self.current_pane_id() != pane {
+                    self.notify_error(
+                        crate::i18n::runtime::RuntimeText::DocumentUnavailable.to_string(),
+                        cx,
+                    );
+                    return;
+                }
+                let Some(workspace) = self.remote_workspace.as_ref() else {
+                    self.notify_error(
+                        crate::i18n::remote_text(self.ui_language, "not_connected"),
+                        cx,
+                    );
+                    return;
+                };
+                let path = match NativePath::unix_absolute(&value) {
+                    Ok(path) => path,
+                    Err(error) => {
+                        if let Some(input) = self.remote_input.as_mut() {
+                            input.error = Some(error.to_string());
+                        }
+                        cx.notify();
+                        return;
+                    }
+                };
+                let resource = ResourcePath {
+                    filesystem: workspace.filesystem.identity().clone(),
+                    path,
+                };
+                self.cancel_remote_input(cx);
+                self.open_remote_file(resource, cx);
+            }
+            RemoteInputMode::SaveAs(tab_id, close, generation) => {
+                if self.remote_generation != generation {
+                    self.notify_error(
+                        crate::i18n::remote_text(self.ui_language, "wrong_connection"),
+                        cx,
+                    );
+                    return;
+                }
+                self.save_remote_as(&tab_id, value, close, cx);
+            }
         }
     }
 
@@ -2541,15 +2691,23 @@ impl EditorView {
             };
             let _ = this.update(cx, |editor, cx| {
                 if (foreground && editor.remote_connect_epoch != connect_epoch)
-                    || editor.remote_input_generation != input_generation
-                    || picker_connection_generation.is_some_and(|generation| {
-                        editor
-                            .remote_input
-                            .as_ref()
-                            .and_then(|input| input.ssh_picker.as_ref())
-                            .is_none_or(|picker| picker.connection_generation != generation)
+                    || restoring.as_ref().is_some_and(|filesystem| {
+                        !editor.pending_ssh_workspaces().iter().any(|pending| {
+                            pending.destination == requested_destination
+                                && pending.root.path == expected_root
+                                && &pending.root.filesystem == filesystem
+                        })
                     })
-                    || (restoring.is_none() && editor.remote_input.is_none())
+                    || (restoring.is_none()
+                        && (editor.remote_input_generation != input_generation
+                            || picker_connection_generation.is_some_and(|generation| {
+                                editor
+                                    .remote_input
+                                    .as_ref()
+                                    .and_then(|input| input.ssh_picker.as_ref())
+                                    .is_none_or(|picker| picker.connection_generation != generation)
+                            })
+                            || editor.remote_input.is_none()))
                 {
                     return;
                 }
@@ -2561,6 +2719,7 @@ impl EditorView {
                         &expected_root,
                         foreground,
                         crate::i18n::remote_text(language, "wrong_connection"),
+                        cx,
                     );
                     cx.notify();
                     return;
@@ -2640,6 +2799,12 @@ impl EditorView {
                         documents_to_refresh: HashSet::new(),
                         document_refresh_running: false,
                     };
+                    for message in [&workspace.error, &workspace.connection_warning]
+                        .into_iter()
+                        .flatten()
+                    {
+                        editor.notify_diagnostic(workspace.diagnostic(message), cx);
+                    }
                     editor.forget_pending_ssh_restore(&reconnect_destination, &reconnect_root);
                     if !take_over {
                         // Connected for the session restore; it waits unwatched until
@@ -2703,6 +2868,7 @@ impl EditorView {
                             &expected_root,
                             foreground,
                             error,
+                            cx,
                         );
                         cx.notify();
                         return;
@@ -2749,7 +2915,9 @@ impl EditorView {
         root: &NativePath,
         primary: bool,
         error: String,
+        cx: &mut Context<Self>,
     ) {
+        self.notify_diagnostic(format!("{destination} {root}: {error}"), cx);
         if primary {
             self.ssh_restore_error = Some(error);
         } else {
@@ -3006,7 +3174,9 @@ impl EditorView {
                             if let Some(workspace) =
                                 editor.remote_workspace_slot_mut(&destination, &root)
                             {
-                                workspace.error = Some(message);
+                                if let Some(message) = workspace.record_error(message) {
+                                    editor.notify_diagnostic(message, cx);
+                                }
                             }
                             cx.notify();
                         });
@@ -3064,11 +3234,29 @@ impl EditorView {
                                 crate::i18n::remote_text(language, "single_channel")
                             )
                         });
+                        let warning = workspace
+                            .connection_warning
+                            .as_ref()
+                            .map(|message| workspace.diagnostic(message));
+                        let watch_warning = if is_active && watch.is_none() {
+                            workspace.record_error(crate::i18n::remote_text(
+                                language,
+                                "watch_unavailable",
+                            ))
+                        } else {
+                            None
+                        };
                         workspace.watch_session = if is_active { watch } else { None };
                         workspace.watch_sequence = 0;
                         workspace.reconnecting = false;
                         workspace.resource_epoch = workspace.resource_epoch.wrapping_add(1);
                         workspace.directory_epoch = workspace.directory_epoch.wrapping_add(1);
+                        if let Some(warning) = warning {
+                            editor.notify_diagnostic(warning, cx);
+                        }
+                        if let Some(warning) = watch_warning {
+                            editor.notify_diagnostic(warning, cx);
+                        }
                         if is_active {
                             editor.remote_generation = editor.remote_generation.wrapping_add(1);
                             let generation = editor.remote_generation;
@@ -3136,10 +3324,10 @@ impl EditorView {
                 workspace.watch_session = session;
                 workspace.watch_sequence = 0;
                 if session.is_none() {
-                    workspace.error = Some(crate::i18n::remote_text(
-                        editor.ui_language,
-                        "watch_unavailable",
-                    ));
+                    let message = crate::i18n::remote_text(editor.ui_language, "watch_unavailable");
+                    if let Some(message) = workspace.record_error(message) {
+                        editor.notify_diagnostic(message, cx);
+                    }
                 }
                 editor.start_remote_watch(identity, generation, cx);
                 cx.notify();
@@ -3336,11 +3524,17 @@ impl EditorView {
                             last_document_reconcile = std::time::Instant::now();
                         }
                         let mut reconcile_documents = periodic_reconcile;
+                        let mut diagnostic = None;
                         match result {
                             Ok(Some(batch)) => {
                                 sequence = batch.sequence;
                                 let warning = batch.error.as_ref().map(ToString::to_string);
                                 let warning_changed = workspace.watch_warning != warning;
+                                if warning_changed {
+                                    diagnostic = warning
+                                        .as_ref()
+                                        .map(|message| workspace.diagnostic(message));
+                                }
                                 let changed = batch.invalidated
                                     || warning_changed
                                     || !batch.events.is_empty();
@@ -3382,11 +3576,11 @@ impl EditorView {
                             }
                             Err(error) => {
                                 let message = error.to_string();
-                                if workspace.error.as_ref() != Some(&message) {
-                                    workspace.error = Some(message);
-                                    cx.notify();
-                                }
+                                diagnostic = workspace.record_error(message);
                             }
+                        }
+                        if let Some(message) = diagnostic {
+                            editor.notify_diagnostic(message, cx);
                         }
                         if invalidate_resources {
                             editor.invalidate_sidebar_filter_index();
@@ -3542,6 +3736,7 @@ impl EditorView {
                 }
                 workspace.loading.remove(&path);
                 workspace.directory_attempts.finish(&path, result.is_ok());
+                let mut diagnostic = None;
                 match result {
                     Ok(mut entries) => {
                         sort_remote_entries(&mut entries, editor.sidebar_sort_mode);
@@ -3568,12 +3763,15 @@ impl EditorView {
                         workspace.error = None;
                     }
                     Err(error) => {
-                        workspace.error = Some(error.to_string());
+                        diagnostic = workspace.record_error(format!("{}: {error}", path.path));
                         workspace.refreshing.remove(&path);
                     }
                 }
                 let retry = workspace.refreshing.contains(&path)
                     && !workspace.directory_attempts.failed.contains(&path);
+                if let Some(message) = diagnostic {
+                    editor.notify_diagnostic(message, cx);
+                }
                 if retry {
                     editor.load_remote_directory(path, cx);
                 }
@@ -3882,7 +4080,11 @@ impl EditorView {
                             ),
                             Err(error) => {
                                 if let Some(workspace) = editor.remote_workspace.as_mut() {
-                                    workspace.error = Some(format!("{}: {error}", resource.path));
+                                    let message = workspace
+                                        .record_error(format!("{}: {error}", resource.path));
+                                    if let Some(message) = message {
+                                        editor.notify_diagnostic(message, cx);
+                                    }
                                 }
                                 cx.notify();
                             }
@@ -4081,6 +4283,7 @@ impl EditorView {
                     workspace.previews_loading.remove(&entry.resource);
                 }
                 let mut reload = HashSet::new();
+                let mut diagnostics = Vec::new();
                 match result {
                     Ok(results) => {
                         for (entry, result) in pending.into_iter().zip(results) {
@@ -4109,7 +4312,11 @@ impl EditorView {
                                         editor.ui_language,
                                         "preview_changed",
                                     );
-                                    workspace.error = Some(message.clone());
+                                    if let Some(diagnostic) = workspace
+                                        .record_error(format!("{}: {message}", entry.resource.path))
+                                    {
+                                        diagnostics.push(diagnostic);
+                                    }
                                     retain_remote_preview(
                                         &mut workspace.previews,
                                         &entry,
@@ -4143,14 +4350,22 @@ impl EditorView {
                                 })
                                 .map_err(|error| error.to_string());
                             if let Err(error) = &details {
-                                workspace.error = Some(error.clone());
+                                if let Some(message) = workspace
+                                    .record_error(format!("{}: {error}", entry.resource.path))
+                                {
+                                    diagnostics.push(message);
+                                }
                             }
                             retain_remote_preview(&mut workspace.previews, &entry, details);
                         }
                     }
                     Err(error) => {
                         let message = error.to_string();
-                        workspace.error = Some(message.clone());
+                        if let Some(diagnostic) = workspace
+                            .record_error(format!("{}: {message}", workspace.file_list_dir.path))
+                        {
+                            diagnostics.push(diagnostic);
+                        }
                         for entry in pending {
                             retain_remote_preview(
                                 &mut workspace.previews,
@@ -4159,6 +4374,9 @@ impl EditorView {
                             );
                         }
                     }
+                }
+                for message in diagnostics {
+                    editor.notify_diagnostic(message, cx);
                 }
                 for directory in reload {
                     editor.load_remote_directory(directory, cx);
@@ -4996,7 +5214,35 @@ impl EditorView {
                     .is_none())
         {
             let initial = self.tabs[index].title.trim().to_string();
-            self.open_remote_input(RemoteInputMode::SaveAs(tab_id), initial, window, cx);
+            let existing_path = self.tabs[index]
+                .remote
+                .as_ref()
+                .and_then(|state| state.resource.as_ref());
+            let Some(root_path) = remote_utf8_path(&root.path) else {
+                self.notify_error(
+                    crate::i18n::remote_text(self.ui_language, "directory_response_error"),
+                    cx,
+                );
+                return;
+            };
+            let path = if let Some(resource) = existing_path {
+                let Some(path) = remote_utf8_path(&resource.path) else {
+                    self.notify_error(
+                        crate::i18n::remote_text(self.ui_language, "directory_response_error"),
+                        cx,
+                    );
+                    return;
+                };
+                path.to_string()
+            } else {
+                format!("{}/{}", root_path.trim_end_matches('/'), initial)
+            };
+            self.open_remote_path_picker(
+                RemoteInputMode::SaveAs(tab_id, false, self.remote_generation),
+                path,
+                window,
+                cx,
+            );
             return;
         }
         let resource = existing
@@ -5208,7 +5454,7 @@ impl EditorView {
         .detach();
     }
 
-    fn save_remote_as(&mut self, tab_id: &str, name: String, cx: &mut Context<Self>) {
+    fn save_remote_as(&mut self, tab_id: &str, name: String, close: bool, cx: &mut Context<Self>) {
         let Some(tab) = self.all_tabs().find(|tab| tab.id == tab_id) else {
             return;
         };
@@ -5235,7 +5481,7 @@ impl EditorView {
             );
             return;
         }
-        if name.trim().is_empty() {
+        if name.is_empty() {
             if let Some(input) = self.remote_input.as_mut() {
                 input.error = Some(crate::i18n::remote_text(self.ui_language, "name_required"));
             }
@@ -5252,10 +5498,33 @@ impl EditorView {
                 )
             })
         else {
+            self.notify_error(
+                crate::i18n::remote_text(self.ui_language, "not_connected"),
+                cx,
+            );
             return;
         };
-        let resource = match root.join_child(name.trim()) {
-            Ok(resource) => resource,
+        if !self
+            .all_tabs()
+            .find(|tab| tab.id == tab_id)
+            .is_some_and(|tab| {
+                tab.remote.as_ref().is_some_and(|state| {
+                    remote_state_matches_workspace(state, &destination, &root)
+                        && state.root.filesystem == *filesystem.identity()
+                })
+            })
+        {
+            self.notify_error(
+                crate::i18n::remote_text(self.ui_language, "remote_binding_lost"),
+                cx,
+            );
+            return;
+        }
+        let resource = match NativePath::unix_absolute(&name) {
+            Ok(path) => ResourcePath {
+                filesystem: filesystem.identity().clone(),
+                path,
+            },
             Err(error) => {
                 if let Some(input) = self.remote_input.as_mut() {
                     input.error = Some(error.to_string());
@@ -5265,7 +5534,11 @@ impl EditorView {
             }
         };
         let Some(owner) = self.pane_id_for_tab(tab_id) else {
-            self.remote_input = None;
+            self.cancel_remote_input(cx);
+            self.notify_error(
+                crate::i18n::runtime::RuntimeText::DocumentUnavailable.to_string(),
+                cx,
+            );
             return;
         };
         let content = self.with_pane(owner, |editor| {
@@ -5280,6 +5553,10 @@ impl EditorView {
             }
         });
         let Some(content) = content else {
+            self.notify_error(
+                crate::i18n::runtime::RuntimeText::DocumentUnavailable.to_string(),
+                cx,
+            );
             return;
         };
         let generation = self.remote_generation;
@@ -5312,16 +5589,26 @@ impl EditorView {
             .all_tabs()
             .find(|tab| tab.id == tab_id)
             .is_some_and(|tab| tab.remote_binding_lost);
+        let expected = if prior_state.resource.as_ref() == Some(&resource) {
+            prior_state
+                .revision
+                .clone()
+                .map(ExpectedRevision::Present)
+                .unwrap_or(ExpectedRevision::Missing)
+        } else {
+            ExpectedRevision::Missing
+        };
         let pending = pending_remote_save(&prior_state, &resource);
         self.record_remote_tab(&tab_id, pending, prior_binding_lost);
         self.remote_input = None;
+        self.pending_command_focus_restore = true;
         cx.spawn(async move |this, cx| {
             let bytes = serialize_remote_text(&content, prior_state.line_ending_crlf);
             let path = resource.path.clone();
             let result =
                 crate::platform::fs_task::run_write("SSH save as", scheduler_key(), move || {
                     filesystem
-                        .save_bytes(operation_id, path, ExpectedRevision::Missing, &bytes)
+                        .save_bytes(operation_id, path, expected, &bytes)
                         .map_err(fs_error)
                 })
                 .await;
@@ -5349,62 +5636,88 @@ impl EditorView {
                         .is_none_or(|workspace| workspace.filesystem.identity() != &identity)
                     || editor.pane_id_for_tab(&tab_id) != Some(owner)
                 {
+                    if close {
+                        editor.workspace_close = None;
+                        editor.pending_close_tab_ids.clear();
+                        editor.persist_recovery_for_tab(&tab_id);
+                        editor.restore_tab_after_close(cx);
+                    }
                     return;
+                }
+                if close && !matches!(&result, Ok(SaveOutcome::Saved(_))) {
+                    editor.workspace_close = None;
+                    editor.pending_close_tab_ids.clear();
+                    editor.persist_recovery_for_tab(&tab_id);
+                    editor.restore_tab_after_close(cx);
                 }
                 match result {
                     Ok(SaveOutcome::Saved(revision)) => {
                         let Some(owner) = editor.pane_id_for_tab(&tab_id) else {
                             return;
                         };
-                        editor.with_pane_if_alive(owner, |editor| {
-                            let live_text = (editor.active_tab_id.as_deref() == Some(&tab_id))
-                                .then(|| editor.buffer.text() == content);
-                            let mut unchanged = false;
-                            if let Some(index) = editor.tabs.iter().position(|tab| tab.id == tab_id)
-                            {
-                                let tab = &mut editor.tabs[index];
-                                tab.title = resource
-                                    .path
-                                    .file_name()
-                                    .map(|name| name.to_string())
-                                    .unwrap_or_default();
-                                tab.path = None;
-                                tab.is_remote = true;
-                                tab.remote_binding_lost = false;
-                                tab.remote = Some(config_store::RemoteTabState {
-                                    peer_scope: editor
-                                        .remote_workspace
-                                        .as_ref()
-                                        .and_then(|w| w.peer_scope),
-                                    destination: destination.clone(),
-                                    config_file: config_file.clone(),
-                                    root: root.clone(),
-                                    resource: Some(resource.clone()),
-                                    revision: Some(revision.clone()),
-                                    save_uncertain: false,
-                                    pending_resource: None,
-                                    line_ending_crlf: prior_state.line_ending_crlf,
-                                });
-                                if live_text.unwrap_or_else(|| tab.snapshot.text == content) {
-                                    tab.is_dirty = false;
-                                    unchanged = true;
+                        let unchanged = editor
+                            .with_pane_if_alive(owner, |editor| {
+                                let live_text = (editor.active_tab_id.as_deref() == Some(&tab_id))
+                                    .then(|| editor.buffer.text() == content);
+                                let mut unchanged = false;
+                                if let Some(index) =
+                                    editor.tabs.iter().position(|tab| tab.id == tab_id)
+                                {
+                                    let tab = &mut editor.tabs[index];
+                                    tab.title = resource
+                                        .path
+                                        .file_name()
+                                        .map(|name| name.to_string())
+                                        .unwrap_or_default();
+                                    tab.path = None;
+                                    tab.is_remote = true;
+                                    tab.remote_binding_lost = false;
+                                    tab.remote = Some(config_store::RemoteTabState {
+                                        peer_scope: editor
+                                            .remote_workspace
+                                            .as_ref()
+                                            .and_then(|w| w.peer_scope),
+                                        destination: destination.clone(),
+                                        config_file: config_file.clone(),
+                                        root: root.clone(),
+                                        resource: Some(resource.clone()),
+                                        revision: Some(revision.clone()),
+                                        save_uncertain: false,
+                                        pending_resource: None,
+                                        line_ending_crlf: prior_state.line_ending_crlf,
+                                    });
+                                    if live_text.unwrap_or_else(|| tab.snapshot.text == content) {
+                                        tab.is_dirty = false;
+                                        unchanged = true;
+                                    }
+                                    editor.record_remote_saved_text(index, content.clone());
                                 }
-                                editor.record_remote_saved_text(index, content.clone());
-                            }
+                                if unchanged {
+                                    editor.clear_temp_file_for_tab(&tab_id);
+                                }
+                                editor.remote_documents.insert(
+                                    tab_id.clone(),
+                                    RemoteDocument {
+                                        resource: Some(resource.clone()),
+                                        revision: Some(revision),
+                                        save_uncertain: false,
+                                    },
+                                );
+                                session_store::persist_session(editor);
+                                cx.notify();
+                                unchanged
+                            })
+                            .unwrap_or(false);
+                        if close {
                             if unchanged {
-                                editor.clear_temp_file_for_tab(&tab_id);
+                                editor.close_tab(&tab_id, cx);
+                            } else {
+                                editor.workspace_close = None;
+                                editor.pending_close_tab_ids.clear();
+                                editor.persist_recovery_for_tab(&tab_id);
+                                editor.restore_tab_after_close(cx);
                             }
-                            editor.remote_documents.insert(
-                                tab_id.clone(),
-                                RemoteDocument {
-                                    resource: Some(resource.clone()),
-                                    revision: Some(revision),
-                                    save_uncertain: false,
-                                },
-                            );
-                            session_store::persist_session(editor);
-                            cx.notify();
-                        });
+                        }
                     }
                     Ok(SaveOutcome::Conflict(_)) => editor.notify_error(
                         crate::i18n::remote_text(editor.ui_language, "save_conflict"),
@@ -5420,9 +5733,18 @@ impl EditorView {
                         );
                     }
                     Ok(SaveOutcome::Failed(error)) => editor.notify_error(error.to_string(), cx),
-                    Ok(SaveOutcome::InProgress | SaveOutcome::Unknown) | Err(_) => {
+                    Ok(SaveOutcome::InProgress | SaveOutcome::Unknown) => {
                         editor.notify_error(
                             crate::i18n::remote_text(editor.ui_language, "save_uncertain"),
+                            cx,
+                        );
+                    }
+                    Err(error) => {
+                        editor.notify_error(
+                            format!(
+                                "{}: {error}",
+                                crate::i18n::remote_text(editor.ui_language, "save_uncertain")
+                            ),
                             cx,
                         );
                     }
@@ -5543,40 +5865,59 @@ impl EditorView {
                             .py(px(self.scaled(styles.quick_open_input_padding_y_px)))
                             .border_b(px(self.ui_border_width(1.0)))
                             .border_color(styles.quick_open_panel_border_color)
-                            .when(picker.destination.is_some(), |this| {
-                                this.child(super::tooltip::with_tooltip(
-                                    crate::ui::button::icon_button(
-                                        "ssh-host-back",
-                                        self.styles.workspace_toggle(),
-                                        Default::default(),
-                                        self.ui_scale,
-                                    )
-                                    .debug_selector(|| "ssh-host-back".into())
-                                    .child(
-                                        gpui::svg()
-                                            .path("assets/icons/navigation/arrow-left.svg")
-                                            .size(px(self.scaled(
-                                                self.styles.workspace_toggle().icon_size_px,
-                                            )))
-                                            .text_color(
-                                                self.styles.workspace_toggle().normal.foreground,
-                                            )
-                                            .debug_selector(|| "ssh-host-back-icon".into()),
-                                    )
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, window, cx| {
-                                            this.back_to_ssh_hosts(window, cx);
-                                        }),
-                                    ),
-                                    cx.entity(),
-                                    crate::i18n::remote_text(self.ui_language, "back_to_hosts"),
-                                    None::<SharedString>,
-                                ))
-                            })
+                            .when(
+                                picker.destination.is_some()
+                                    && matches!(input.mode, RemoteInputMode::Connect),
+                                |this| {
+                                    this.child(super::tooltip::with_tooltip(
+                                        crate::ui::button::icon_button(
+                                            "ssh-host-back",
+                                            self.styles.workspace_toggle(),
+                                            Default::default(),
+                                            self.ui_scale,
+                                        )
+                                        .debug_selector(|| "ssh-host-back".into())
+                                        .child(
+                                            gpui::svg()
+                                                .path("assets/icons/navigation/arrow-left.svg")
+                                                .size(px(self.scaled(
+                                                    self.styles.workspace_toggle().icon_size_px,
+                                                )))
+                                                .text_color(
+                                                    self.styles
+                                                        .workspace_toggle()
+                                                        .normal
+                                                        .foreground,
+                                                )
+                                                .debug_selector(|| "ssh-host-back-icon".into()),
+                                        )
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, _, window, cx| {
+                                                this.back_to_ssh_hosts(window, cx);
+                                            }),
+                                        ),
+                                        cx.entity(),
+                                        crate::i18n::remote_text(self.ui_language, "back_to_hosts"),
+                                        None::<SharedString>,
+                                    ))
+                                },
+                            )
                             .child(div().flex_1().min_w(px(0.0)).child(input.editor.clone()))
                             .when(picker.destination.is_some(), |this| {
-                                this.child(
+                                let label = match input.mode {
+                                    RemoteInputMode::Connect => crate::i18n::remote_text(
+                                        self.ui_language,
+                                        "add_ssh_directory",
+                                    ),
+                                    RemoteInputMode::Open(..) => {
+                                        self.t(crate::i18n::TextKey::OpenFile).to_string()
+                                    }
+                                    RemoteInputMode::SaveAs(..) => {
+                                        self.t(crate::i18n::TextKey::Save).to_string()
+                                    }
+                                };
+                                this.child(super::tooltip::with_tooltip(
                                     crate::ui::button::icon_button(
                                         "ssh-directory-add",
                                         self.styles.workspace_toggle(),
@@ -5595,7 +5936,8 @@ impl EditorView {
                                             )))
                                             .text_color(
                                                 self.styles.workspace_toggle().normal.foreground,
-                                            ),
+                                            )
+                                            .debug_selector(|| "ssh-directory-add-icon".into()),
                                     )
                                     .on_mouse_down(
                                         MouseButton::Left,
@@ -5603,7 +5945,10 @@ impl EditorView {
                                             this.submit_remote_input(cx);
                                         }),
                                     ),
-                                )
+                                    cx.entity(),
+                                    label,
+                                    None::<SharedString>,
+                                ))
                             }),
                     )
                     .child(
@@ -5686,7 +6031,8 @@ impl EditorView {
         }
         let mode_name = match &input.mode {
             RemoteInputMode::Connect => "add_ssh_directory",
-            RemoteInputMode::SaveAs(_) => "save_as_title",
+            RemoteInputMode::Open(..) => "connect_instruction",
+            RemoteInputMode::SaveAs(..) => "save_as_title",
         };
         let title = crate::i18n::remote_text(self.ui_language, mode_name);
         let instruction = match &input.mode {
@@ -6665,11 +7011,6 @@ impl EditorView {
         let workspace = self.remote_workspace.as_ref().unwrap();
         let scroll = workspace.tree_scroll.clone();
         let root = workspace.root.clone();
-        let error = workspace
-            .error
-            .clone()
-            .or_else(|| workspace.watch_warning.clone())
-            .or_else(|| workspace.connection_warning.clone());
         let rows = self.visible_remote_tree_rows();
         let ss = self.styles.sidebar.clone();
         let mut list = Vec::<AnyElement>::new();
@@ -6759,17 +7100,6 @@ impl EditorView {
             })
             .child(top_spacer)
             .child(self.render_sidebar_filter(cx))
-            .when_some(error, |this, error| {
-                this.child(
-                    div()
-                        .w_full()
-                        .px(px(self.scaled(ss.sidebar_error_padding_x_px)))
-                        .py(px(self.scaled(ss.sidebar_error_padding_y_px)))
-                        .text_color(ss.sidebar_error_text_color)
-                        .text_size(px(self.scaled(ss.sidebar_error_font_size_px)))
-                        .child(error),
-                )
-            })
             .child(starred_section)
             .child(self.render_workspace_roots(cx))
             .child(
@@ -7260,6 +7590,65 @@ mod tests {
 
     #[cfg(feature = "gpui-test-support")]
     #[gpui::test]
+    fn failed_session_reconnect_notifies_with_workspace_and_cause(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+
+        let editor = cx
+            .update(|cx| cx.new(|cx| EditorView::new_with_mode(cx, true, false, Some(""), false)));
+        let cx = cx.add_empty_window();
+        cx.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.ssh_restore = Some(config_store::SshRestore::Connected {
+                    destination: "".into(),
+                    config_file: None,
+                    root: ResourcePath {
+                        filesystem: FilesystemId::Ssh([3; 32]),
+                        path: NativePath::unix_absolute("/missing-workspace").unwrap(),
+                    },
+                    active: true,
+                });
+                editor.ssh_restore_more = vec![config_store::SshRestore::Connected {
+                    destination: "".into(),
+                    config_file: None,
+                    root: ResourcePath {
+                        filesystem: FilesystemId::Ssh([4; 32]),
+                        path: NativePath::unix_absolute("/other-workspace").unwrap(),
+                    },
+                    active: false,
+                }];
+                editor.resume_ssh_workspace(cx);
+                editor.remote_input_generation += 1;
+            });
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            cx.run_until_parked();
+            if cx.update(|_, cx| {
+                let editor = editor.read(cx);
+                editor.ssh_restore_error.is_some() && !editor.ssh_restore_errors.is_empty()
+            }) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        cx.update(|_, cx| {
+            let editor = editor.read(cx);
+            let error = editor.ssh_restore_error.as_ref().unwrap();
+            assert!(editor.notifications.iter().any(|notification| {
+                notification.message.contains("/missing-workspace")
+                    && notification.message.contains(error)
+            }));
+            let error = editor.ssh_restore_errors.values().next().unwrap();
+            assert!(editor.notifications.iter().any(|notification| {
+                notification.message.contains("/other-workspace")
+                    && notification.message.contains(error)
+            }));
+        });
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
     fn remote_file_tree_drag_arms_directory_expansion(cx: &mut gpui::TestAppContext) {
         use gpui::{AppContext as _, Render};
         struct Host(gpui::Entity<EditorView>, RemoteDirectoryEntry);
@@ -7695,6 +8084,27 @@ mod tests {
                 Some("new@host")
             );
         });
+        for mode in [
+            RemoteInputMode::Open(0, 0),
+            RemoteInputMode::SaveAs("tab".into(), false, 0),
+        ] {
+            cx.update(|_, cx| {
+                editor.update(cx, |editor, cx| {
+                    editor.remote_input.as_mut().unwrap().mode = mode;
+                    cx.notify();
+                });
+            });
+            cx.run_until_parked();
+            let button = cx
+                .debug_bounds("ssh-directory-add")
+                .expect("shared SSH path button");
+            let icon = cx
+                .debug_bounds("ssh-directory-add-icon")
+                .expect("shared SSH path icon");
+            assert_eq!(button.size, add.size);
+            assert!(button.contains(&icon.center()));
+            assert!(cx.debug_bounds("ssh-path-submit").is_none());
+        }
         cx.simulate_keystrokes("escape");
         cx.update(|_, cx| assert!(editor.read(cx).remote_input.is_none()));
     }
@@ -7721,6 +8131,273 @@ mod tests {
         cx.update(|_, cx| assert!(editor.read(cx).remote_input.is_some()));
         cx.dispatch_action(crate::actions::Escape);
         cx.update(|_, cx| assert!(editor.read(cx).remote_input.is_none()));
+    }
+
+    #[cfg(all(unix, feature = "gpui-test-support"))]
+    #[gpui::test]
+    #[ignore = "requires an isolated loopback sshd, disposable HOME, and embedded native helper"]
+    fn loopback_remote_path_picker_saves_and_closes_safely(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext;
+        use moeka_fs::local::native as fs;
+
+        struct Host(gpui::Entity<EditorView>);
+        impl gpui::Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                self.0.clone()
+            }
+        }
+        fn wait_for(
+            cx: &mut gpui::VisualTestContext,
+            editor: &gpui::Entity<EditorView>,
+            predicate: impl Fn(&EditorView) -> bool,
+        ) {
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            loop {
+                cx.run_until_parked();
+                if cx.update(|_, cx| predicate(editor.read(cx))) {
+                    return;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "remote picker timed out"
+                );
+                cx.executor().advance_clock(Duration::from_millis(50));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        let config = PathBuf::from(std::env::var_os("MOEKA_LOOPBACK_CONFIG").unwrap());
+        let home = PathBuf::from(std::env::var_os("MOEKA_LOOPBACK_HOME").unwrap());
+        let destination = std::env::var("MOEKA_LOOPBACK_DESTINATION").unwrap();
+        let workspace = tempfile::tempdir_in(home).unwrap();
+        let source = workspace.path().join("source.md");
+        fs::write(&source, "# source\n").unwrap();
+        let other_files = ["note.txt", "image.png", ".hidden", "no-extension"];
+        for name in other_files {
+            fs::write(workspace.path().join(name), "fixture").unwrap();
+        }
+        fs::create_dir(workspace.path().join("nested")).unwrap();
+        let target = workspace.path().join("nested/target.md");
+        let editor =
+            cx.update(|cx| cx.new(|cx| EditorView::new_with_mode(cx, true, false, None, false)));
+        let (_, cx) = cx.add_window_view(|_, _| Host(editor.clone()));
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.open_remote_input(RemoteInputMode::Connect, String::new(), window, cx);
+                editor.connect_remote(
+                    &format!("{} {}", destination, workspace.path().display()),
+                    Some(config.clone()),
+                    cx,
+                );
+            });
+        });
+        wait_for(cx, &editor, |editor| editor.remote_workspace.is_some());
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.on_open_file_dialog(&crate::actions::OpenFileDialog, window, cx);
+                let input = editor.remote_input.as_ref().unwrap();
+                assert!(Arc::ptr_eq(
+                    input
+                        .ssh_picker
+                        .as_ref()
+                        .unwrap()
+                        .browsing_filesystem
+                        .as_ref()
+                        .unwrap(),
+                    &editor
+                        .remote_workspace
+                        .as_ref()
+                        .unwrap()
+                        .background_filesystem,
+                ));
+            });
+        });
+        wait_for(cx, &editor, |editor| {
+            editor.remote_input.as_ref().is_some_and(|input| {
+                input.ssh_picker.as_ref().is_some_and(|picker| {
+                    let paths = &picker.directories;
+                    paths.iter().any(|path| path == source.to_str().unwrap())
+                        && other_files.iter().all(|name| {
+                            paths
+                                .iter()
+                                .any(|path| Path::new(path) == workspace.path().join(name))
+                        })
+                })
+            })
+        });
+        cx.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.remote_input.as_mut().unwrap().mode = RemoteInputMode::Connect;
+                editor.queue_ssh_directory_query(cx);
+            });
+        });
+        wait_for(cx, &editor, |editor| {
+            editor.remote_input.as_ref().is_some_and(|input| {
+                input.ssh_picker.as_ref().is_some_and(|picker| {
+                    !picker.directory_loading
+                        && picker.directories == [format!("{}/nested/", workspace.path().display())]
+                })
+            })
+        });
+        cx.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                let generation = editor.remote_generation;
+                let pane = editor.current_pane_id();
+                editor.remote_input.as_mut().unwrap().mode =
+                    RemoteInputMode::Open(generation, pane);
+                editor
+                    .remote_input
+                    .as_ref()
+                    .unwrap()
+                    .editor
+                    .update(cx, |input, cx| {
+                        input.set_text(source.to_str().unwrap(), cx);
+                    });
+            });
+        });
+        cx.run_until_parked();
+        let button = cx
+            .debug_bounds("ssh-directory-add")
+            .expect("SSH file open icon");
+        cx.simulate_click(button.center(), Default::default());
+        wait_for(cx, &editor, |editor| editor.buffer.text() == "# source\n");
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.save_remote_active(true, window, cx);
+                editor
+                    .remote_input
+                    .as_ref()
+                    .unwrap()
+                    .editor
+                    .update(cx, |input, cx| input.set_text(target.to_str().unwrap(), cx));
+                editor.submit_remote_input(cx);
+            });
+        });
+        wait_for(cx, &editor, |editor| {
+            editor.remote_saves_inflight.is_empty()
+                && editor.active_tab_index().is_some_and(|index| {
+                    editor.tabs[index]
+                        .remote
+                        .as_ref()
+                        .and_then(|state| state.resource.as_ref())
+                        .is_some_and(|resource| remote_utf8_path(&resource.path) == target.to_str())
+                })
+        });
+        assert_eq!(fs::read_to_string(&target).unwrap(), "# source\n");
+        let tab = cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.buffer.replace(0..editor.buffer.len(), "# draft\n");
+                let index = editor.active_tab_index().unwrap();
+                editor.tabs[index].is_dirty = true;
+                let tab = editor.tabs[index].id.clone();
+                editor.request_close_tab(&tab, cx);
+                editor.save_and_close_dialog(window, cx);
+                assert_eq!(
+                    editor.remote_input.as_ref().unwrap().editor.read(cx).text(),
+                    target.to_str().unwrap()
+                );
+                editor.cancel_remote_input(cx);
+                assert!(editor.tabs[index].is_dirty);
+                tab
+            })
+        });
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.request_close_tab(&tab, cx);
+                editor.save_and_close_dialog(window, cx);
+                editor.submit_remote_input(cx);
+                assert!(editor.remote_saves_inflight.contains(&tab));
+            });
+        });
+        wait_for(cx, &editor, |editor| {
+            !editor.all_tabs().any(|entry| entry.id == tab)
+        });
+        assert_eq!(fs::read_to_string(&target).unwrap(), "# draft\n");
+        let target_resource = cx.update(|_, cx| {
+            let editor = editor.read(cx);
+            let workspace = editor.remote_workspace.as_ref().unwrap();
+            workspace
+                .root
+                .join_child("nested")
+                .unwrap()
+                .join_child("target.md")
+                .unwrap()
+        });
+        cx.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.open_remote_file(target_resource, cx)
+            });
+        });
+        wait_for(cx, &editor, |editor| editor.buffer.text() == "# draft\n");
+        let tab = cx.update(|_, cx| {
+            editor.update(cx, |editor, _| {
+                editor
+                    .buffer
+                    .replace(0..editor.buffer.len(), "# newer draft\n");
+                let index = editor.active_tab_index().unwrap();
+                editor.tabs[index].is_dirty = true;
+                editor.tabs[index].id.clone()
+            })
+        });
+        fs::write(&target, "# external change\n").unwrap();
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.request_close_tab(&tab, cx);
+                editor.save_and_close_dialog(window, cx);
+                editor.submit_remote_input(cx);
+                assert!(editor.remote_saves_inflight.contains(&tab));
+            });
+        });
+        wait_for(cx, &editor, |editor| {
+            !editor.remote_saves_inflight.contains(&tab)
+        });
+        assert_eq!(fs::read_to_string(&target).unwrap(), "# external change\n");
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                assert!(
+                    editor
+                        .all_tabs()
+                        .any(|entry| entry.id == tab && entry.is_dirty)
+                );
+                assert_eq!(editor.buffer.text(), "# newer draft\n");
+                editor.request_close_tab(&tab, cx);
+                editor.save_and_close_dialog(window, cx);
+                editor
+                    .remote_input
+                    .as_ref()
+                    .unwrap()
+                    .editor
+                    .update(cx, |input, cx| input.set_text(source.to_str().unwrap(), cx));
+                editor.submit_remote_input(cx);
+            });
+        });
+        wait_for(cx, &editor, |editor| {
+            !editor.remote_saves_inflight.contains(&tab)
+        });
+        assert!(cx.update(|_, cx| editor.read(cx).all_tabs().any(|entry| entry.id == tab)));
+        assert_eq!(fs::read_to_string(&source).unwrap(), "# source\n");
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.request_close_tab(&tab, cx);
+                editor.save_and_close_dialog(window, cx);
+                editor
+                    .remote_input
+                    .as_ref()
+                    .unwrap()
+                    .editor
+                    .update(cx, |input, cx| {
+                        input.set_text(&format!("{}/closed.md", workspace.path().display()), cx)
+                    });
+                editor.submit_remote_input(cx);
+            });
+        });
+        wait_for(cx, &editor, |editor| {
+            !editor.all_tabs().any(|entry| entry.id == tab)
+        });
+        assert_eq!(
+            fs::read_to_string(workspace.path().join("closed.md")).unwrap(),
+            "# newer draft\n"
+        );
     }
 
     #[cfg(all(unix, feature = "gpui-test-support"))]
@@ -8471,6 +9148,37 @@ mod tests {
         assert!(!remote_uses_crlf("a\r\nb\n"));
         assert_eq!(serialize_remote_text("a\r\nb\n", true), b"a\r\nb\r\n");
         assert_eq!(serialize_remote_text("a\nb\n", false), b"a\nb\n");
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn closing_disconnected_remote_draft_never_saves_locally(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext;
+        struct Host(gpui::Entity<EditorView>);
+        impl gpui::Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                self.0.clone()
+            }
+        }
+        let editor = cx.update(|cx| {
+            cx.new(|cx| EditorView::new_with_mode(cx, true, false, Some("draft"), false))
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Host(editor.clone()));
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                let index = editor.active_tab_index().unwrap();
+                editor.tabs[index].is_remote = true;
+                editor.tabs[index].is_dirty = true;
+                let tab = editor.tabs[index].id.clone();
+                editor.request_close_tab(&tab, cx);
+                assert!(editor.dialog.is_some());
+                editor.save_and_close_dialog(window, cx);
+                assert!(editor.remote_input.is_none());
+                assert!(editor.tabs[index].is_dirty);
+                assert_eq!(editor.buffer.text(), "draft");
+                assert!(editor.workspace_close.is_none());
+            });
+        });
     }
 
     #[cfg(feature = "gpui-test-support")]

@@ -4,6 +4,8 @@ All official builds and publication run in
 [publish.yml](../../.github/workflows/publish.yml), manually dispatched on `main`.
 The source commit must contain matching Cargo versions and
 `packaging/release-notes/vX.Y.Z.md` with English Features, Fixes and Improvements.
+Include the macOS Homebrew installation instructions from the
+[README](../../README.md#install-on-macos) in each stable release's notes.
 
 ## Configuration
 

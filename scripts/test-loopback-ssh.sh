@@ -112,3 +112,6 @@ cargo test --release --locked -p moeka-ssh --test loopback \
 cargo test --release --locked --features gpui-test-support \
     loopback_editor_opens_saves_reloads_and_preserves_disconnected_drafts \
     -- --ignored --nocapture --test-threads=1
+cargo test --release --locked --features gpui-test-support \
+    loopback_remote_path_picker_saves_and_closes_safely \
+    -- --ignored --nocapture --test-threads=1
