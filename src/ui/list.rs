@@ -160,11 +160,20 @@ pub(crate) fn tree_row(
             gpui::transparent_black()
         })
         .when(state.selected && inset, |this| {
+            let shadow = style.selected_shadow_layers(scale);
             this.child(
                 inset_surface()
                     .bg(style.selected_background)
                     .border(px(style.border_width_px))
-                    .border_color(style.active_border),
+                    .border_color(style.active_border)
+                    .when(!shadow.is_empty(), |this| this.shadow(shadow))
+                    .when(style.specular_highlight.a > 0.0, |this| {
+                        this.child(crate::ui::chrome::specular_top_highlight(
+                            style.specular_highlight,
+                            style.selected_radius_px,
+                            scale,
+                        ))
+                    }),
             )
         })
         // Inset rows hover with the same rounded surface as selection.

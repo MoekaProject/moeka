@@ -377,36 +377,30 @@ impl EditorView {
             } else {
                 0.0
             };
-            div()
-                .id(SharedString::from(format!("pane-{pane_id}")))
+            let editor_surface = this.styles.editor_surface();
+            let pane_surface = div()
+                .id(SharedString::from(format!("pane-surface-{pane_id}")))
                 .relative()
-                .size_full()
-                .min_w(px(0.0))
+                .flex_1()
                 .min_h(px(0.0))
+                .min_w(px(0.0))
                 .overflow_hidden()
                 .flex()
                 .flex_col()
-                .bg(this.styles.editor.editor_bg)
-                .when(this.active_tab_is_pdf(), |pane| {
-                    pane.capture_any_mouse_down(cx.listener(move |this, _, _, cx| {
-                        this.focus_pane(pane_id, cx);
-                        this.clear_sidebar_keyboard_focus();
-                    }))
-                })
-                .child(
-                    canvas(
-                        move |bounds, _window, cx| {
-                            editor_entity.update(cx, |this, _| {
-                                this.pane_bounds.insert(pane_id, bounds);
-                            });
-                        },
-                        |_, _, _, _| {},
-                    )
-                    .absolute()
-                    .size_full(),
-                )
-                .when(has_tabs, |el| {
-                    el.child(this.render_tab_bar(pane_id, toggle_actions, cx))
+                .bg(editor_surface.background)
+                .when(editor_surface.is_rounded(), |surface| {
+                    let inset_bottom = if this.status_bar_visible() {
+                        editor_surface.inset_bottom_px
+                    } else {
+                        editor_surface.inset_x_px
+                    };
+                    surface
+                        .mx(px(this.scaled(editor_surface.inset_x_px)))
+                        .mb(px(this.scaled(inset_bottom)))
+                        .rounded(px(this.scaled(editor_surface.radius_px)))
+                        .border(px(editor_surface.border_width_px))
+                        .border_color(editor_surface.border_color)
+                        .shadow(editor_surface.shadow_layers(this.ui_scale))
                 })
                 .when(is_settings, |el| {
                     el.child(this.render_settings_panel(window, cx))
@@ -440,7 +434,7 @@ impl EditorView {
                     el.child(
                         div()
                             .absolute()
-                            .top(px(this.tab_bar_height()))
+                            .top_0()
                             .bottom_0()
                             .when(this.minimap_display_is_left(), |border| {
                                 border
@@ -457,6 +451,48 @@ impl EditorView {
                             .opacity(this.styles.minimap.opacity),
                     )
                 })
+                .when(
+                    editor_surface.is_rounded() && editor_surface.specular_highlight.a > 0.0,
+                    |surface| {
+                        surface.child(crate::ui::chrome::specular_top_highlight(
+                            editor_surface.specular_highlight,
+                            editor_surface.radius_px,
+                            this.ui_scale,
+                        ))
+                    },
+                );
+            div()
+                .id(SharedString::from(format!("pane-{pane_id}")))
+                .relative()
+                .size_full()
+                .min_w(px(0.0))
+                .min_h(px(0.0))
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .bg(editor_surface.chrome_background)
+                .when(this.active_tab_is_pdf(), |pane| {
+                    pane.capture_any_mouse_down(cx.listener(move |this, _, _, cx| {
+                        this.focus_pane(pane_id, cx);
+                        this.clear_sidebar_keyboard_focus();
+                    }))
+                })
+                .child(
+                    canvas(
+                        move |bounds, _window, cx| {
+                            editor_entity.update(cx, |this, _| {
+                                this.pane_bounds.insert(pane_id, bounds);
+                            });
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+                .when(has_tabs, |el| {
+                    el.child(this.render_tab_bar(pane_id, toggle_actions, cx))
+                })
+                .child(pane_surface)
                 .into_any_element()
         })
     }

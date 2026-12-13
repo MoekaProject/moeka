@@ -321,7 +321,7 @@ mod tests {
     }
 
     #[test]
-    fn tab_chrome_ignores_corner_options() {
+    fn chrome_surfaces_follow_corner_options() {
         let theme = ThemeKind::OneDark.build();
         let baseline = Styles::from_theme(&theme, &theme);
         for corners in UiCorners::ALL {
@@ -332,30 +332,116 @@ mod tests {
             let height = styles.tab_bar.tab_bar_height_px;
             let mut active = super::chrome::tab_surface(tab, 1.0, height, true);
             let mut inactive = super::chrome::tab_surface(tab, 1.0, height, false);
-            assert_eq!(active.style().size.height, Some(px(height).into()));
-            assert_eq!(inactive.style().size.height, active.style().size.height);
-            assert_eq!(active.style().margin.top, None);
-            assert_eq!(active.style().margin.bottom, None);
-            assert_eq!(inactive.style().margin.top, None);
-            assert_eq!(inactive.style().margin.bottom, None);
-            assert_eq!(active.style().corner_radii.top_left, None);
-            assert!(active.style().box_shadow.is_none());
+            let editor_surface = styles.editor_surface();
+            let utility_panel = styles.utility_panel_surface();
+            let tab_action = styles.tab_action("tab-bar-outline-toggle", false, height, 1.0);
+            let status_bar = styles.status_bar();
+            let status_button = styles.status_button();
+            let mut status_btn_el =
+                super::button::button_frame(status_button, ControlState::default(), 1.0);
+            let mut bar_el = super::chrome::status_bar(status_bar, 1.0, 0.0);
+
+            assert_eq!(tab_action.hover.background, gpui::transparent_black());
+            match corners {
+                UiCorners::Square => {
+                    assert!(!tab.floating);
+                    assert_eq!(active.style().size.height, Some(px(height).into()));
+                    assert_eq!(inactive.style().size.height, active.style().size.height);
+                    assert_eq!(active.style().corner_radii.top_left, None);
+                    assert_eq!(
+                        active.style().border_widths.right,
+                        Some(px(baseline.tab_bar.tab_item_border_width_px).into())
+                    );
+                    assert!(!editor_surface.is_rounded());
+                    assert_eq!(editor_surface.radius_px, 0.0);
+                    assert_eq!(editor_surface.inset_x_px, 0.0);
+                    assert_eq!(editor_surface.chrome_background, styles.editor.editor_bg);
+                    assert!(active.style().box_shadow.is_none());
+                    assert_eq!(tab.specular_highlight.a, 0.0);
+                    assert!(editor_surface.shadow_layers(1.0).is_empty());
+                    assert_eq!(editor_surface.specular_highlight.a, 0.0);
+                    assert!(utility_panel.border_width_px > 0.0);
+                    assert!(!status_bar.floating_items);
+                    assert!(status_bar.show_top_border);
+                    assert_eq!(status_bar.bottom_padding_px, 0.0);
+                    assert_eq!(status_button.height_px, status_bar.height_px);
+                    assert_eq!(
+                        status_btn_el.style().corner_radii.top_left,
+                        Some(px(0.0).into())
+                    );
+                    assert_eq!(
+                        bar_el.style().border_widths.top,
+                        Some(px(status_bar.border_width_px).into())
+                    );
+                    assert_eq!(styles.tooltip.tooltip_padding_x_px, 8.0);
+                }
+                UiCorners::Half | UiCorners::Full => {
+                    let expected_pill_h = height - tab.vertical_inset_px * 2.0;
+                    let expected_tab_r = if corners == UiCorners::Full {
+                        expected_pill_h * 0.5
+                    } else {
+                        7.0
+                    };
+                    assert!(tab.floating);
+                    assert_eq!(active.style().size.height, Some(px(expected_pill_h).into()));
+                    assert_eq!(inactive.style().size.height, active.style().size.height);
+                    assert_eq!(
+                        active.style().corner_radii.top_left,
+                        Some(px(expected_tab_r).into())
+                    );
+                    assert_eq!(
+                        active.style().border_widths.top,
+                        Some(px(baseline.tab_bar.tab_item_border_width_px).into())
+                    );
+                    assert!(editor_surface.is_rounded());
+                    assert_eq!(
+                        editor_surface.radius_px,
+                        if corners == UiCorners::Full {
+                            14.0
+                        } else {
+                            10.0
+                        }
+                    );
+                    assert!(editor_surface.inset_x_px > 0.0);
+                    assert_eq!(editor_surface.inset_bottom_px, tab.vertical_inset_px);
+                    assert_eq!(editor_surface.chrome_background, styles.tab_bar.tab_bar_bg);
+                    assert_eq!(active.style().box_shadow.as_ref().map(Vec::len), Some(2));
+                    assert!(tab.specular_highlight.a > 0.0);
+                    assert_eq!(editor_surface.shadow_layers(1.0).len(), 2);
+                    assert!(editor_surface.specular_highlight.a > 0.0);
+                    assert_eq!(utility_panel.border_width_px, 0.0);
+                    assert!(status_bar.floating_items);
+                    assert!(!status_bar.show_top_border);
+                    assert_eq!(status_bar.bottom_padding_px, tab.vertical_inset_px);
+                    assert_eq!(bar_el.style().border_widths.top, None);
+                    assert_eq!(
+                        bar_el.style().padding.bottom,
+                        Some(px(status_bar.bottom_padding_px).into())
+                    );
+                    assert!(status_button.height_px < status_bar.height_px);
+                    let expected_status_r = if corners == UiCorners::Full {
+                        status_button.height_px * 0.5
+                    } else {
+                        6.0
+                    };
+                    assert_eq!(
+                        status_btn_el.style().corner_radii.top_left,
+                        Some(px(expected_status_r).into())
+                    );
+                    assert_eq!(
+                        styles.tooltip.tooltip_padding_x_px,
+                        if corners == UiCorners::Full {
+                            10.0
+                        } else {
+                            8.0
+                        }
+                    );
+                }
+            }
             assert!(inactive.style().box_shadow.is_none());
-            assert_eq!(
-                active.style().border_widths.right,
-                Some(px(baseline.tab_bar.tab_item_border_width_px).into())
-            );
             assert_eq!(
                 styles.tab_bar.tab_item_badge_radius_px,
                 baseline.tab_bar.tab_item_badge_radius_px
-            );
-            assert_eq!(
-                styles.tab_bar.tab_update_button_radius_px,
-                baseline.tab_bar.tab_update_button_radius_px
-            );
-            assert_eq!(
-                styles.tab_bar.tab_history_btn_radius_px,
-                baseline.tab_bar.tab_history_btn_radius_px
             );
             assert_eq!(
                 styles.tab_name(true, false, false).text.weight,
@@ -432,29 +518,51 @@ mod tests {
     #[test]
     fn rounded_sidebar_selection_uses_an_inset_surface_without_changing_row_height() {
         let theme = ThemeKind::OneDark.build();
-        let normal = Styles::from_theme(&theme, &theme);
-        assert_eq!(normal.sidebar_tree_row().selected_inset_px, 0.0);
-        let mut spec = UiStyleSpec::default();
-        spec.appearance.corners = UiCorners::Full;
-        let styles = Styles::from_theme_with_spec(&theme, &theme, false, spec);
-        let row_style = styles.sidebar_tree_row();
-        assert_eq!(row_style.selected_inset_px, 3.0);
-        assert_eq!(
-            row_style.selected_radius_px,
-            (row_style.height_px - 2.0) * 0.5
-        );
-        let mut row = super::list::tree_row(
-            row_style,
-            TreeRowState {
-                selected: true,
-                ..Default::default()
-            },
-            1.5,
-        );
-        assert_eq!(
-            row.style().size.height,
-            Some(px(row_style.height_px * 1.5).into())
-        );
+        for corners in UiCorners::ALL {
+            let mut spec = UiStyleSpec::default();
+            spec.appearance.corners = corners;
+            let styles = Styles::from_theme_with_spec(&theme, &theme, false, spec);
+            let row_style = styles.sidebar_tree_row();
+            let tab = styles.tab_surface();
+            match corners {
+                UiCorners::Square => {
+                    assert_eq!(row_style.selected_inset_px, 0.0);
+                    assert_eq!(row_style.selected_radius_px, 0.0);
+                    assert_eq!(row_style.specular_highlight.a, 0.0);
+                    assert!(row_style.selected_shadow_layers(1.0).is_empty());
+                }
+                UiCorners::Half | UiCorners::Full => {
+                    assert_eq!(row_style.selected_inset_px, 4.0);
+                    assert_eq!(
+                        row_style.selected_radius_px,
+                        if corners == UiCorners::Full {
+                            (row_style.height_px - 2.0) * 0.5
+                        } else {
+                            tab.radius_px
+                        }
+                    );
+                    assert_eq!(row_style.selected_background, tab.active_background);
+                    assert_eq!(row_style.active_border, tab.border_color);
+                    assert_eq!(row_style.specular_highlight, tab.specular_highlight);
+                    assert_eq!(
+                        row_style.selected_shadow_layers(1.0).len(),
+                        tab.active_shadow_layers(1.0).len()
+                    );
+                }
+            }
+            let mut row = super::list::tree_row(
+                row_style,
+                TreeRowState {
+                    selected: true,
+                    ..Default::default()
+                },
+                1.5,
+            );
+            assert_eq!(
+                row.style().size.height,
+                Some(px(row_style.height_px * 1.5).into())
+            );
+        }
     }
 
     #[test]

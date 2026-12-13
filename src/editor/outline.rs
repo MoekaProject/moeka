@@ -3208,7 +3208,7 @@ impl EditorView {
             cx,
         );
 
-        crate::ui::panel::panel(ups.panel())
+        crate::ui::panel::panel(self.styles.utility_panel_surface())
             .id("outline-panel")
             .debug_selector(|| "outline-panel".to_string())
             .min_w(px(0.0))

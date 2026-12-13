@@ -378,6 +378,7 @@ pub struct SurfaceStyle {
     pub radius_px: f32,
     pub opacity: f32,
     pub shadow: ShadowStyle,
+    pub specular_highlight: Hsla,
     pub scale_border: bool,
     pub scale_shadow: bool,
 }
@@ -928,6 +929,8 @@ impl Styles {
 
     pub fn search_menu_surface(&self) -> SurfaceStyle {
         let s = &self.quick_open;
+        let is_light = s.quick_open_panel_bg.l >= 0.5;
+        let (specular_highlight, shadow) = delicate_menu_elevation(is_light);
         SurfaceStyle {
             scale_border: false,
             scale_shadow: false,
@@ -937,7 +940,8 @@ impl Styles {
             border_width_px: self.ui.spec.border_width_px,
             radius_px: self.ui.spec.menu_radius_px,
             opacity: 1.0,
-            shadow: self.ui.popup_shadow.clone(),
+            shadow,
+            specular_highlight,
         }
     }
     pub fn search_menu_empty(&self) -> EmptyStyle {
@@ -985,6 +989,8 @@ impl Styles {
     }
     pub fn dialog_surface(&self) -> SurfaceStyle {
         let s = &self.dialog;
+        let is_light = s.dialog_bg.l >= 0.5;
+        let (specular_highlight, shadow) = delicate_dialog_elevation(is_light);
         SurfaceStyle {
             scale_border: false,
             scale_shadow: false,
@@ -998,7 +1004,8 @@ impl Styles {
             },
             radius_px: s.dialog_radius_px,
             opacity: 1.0,
-            shadow: ShadowStyle::default(),
+            shadow,
+            specular_highlight,
         }
     }
     pub fn notification_surface(&self) -> SurfaceStyle {
@@ -1020,6 +1027,7 @@ impl Styles {
             radius_px: s.notification_radius_px,
             opacity: 1.0,
             shadow: ShadowStyle::default(),
+            specular_highlight: gpui::transparent_black(),
         }
     }
 }
@@ -1117,6 +1125,8 @@ impl Styles {
     }
     pub fn tooltip_surface(&self) -> SurfaceStyle {
         let s = &self.tooltip;
+        let is_light = s.tooltip_bg.l >= 0.5;
+        let (specular_highlight, shadow) = delicate_tooltip_elevation(is_light);
         SurfaceStyle {
             scale_border: true,
             scale_shadow: false,
@@ -1126,7 +1136,8 @@ impl Styles {
             border_width_px: s.tooltip_border_width_px,
             radius_px: s.tooltip_radius_px,
             opacity: 1.0,
-            shadow: ShadowStyle::default(),
+            shadow,
+            specular_highlight,
         }
     }
     pub fn tooltip_keycap(&self) -> BadgeStyle {
@@ -1164,6 +1175,7 @@ impl Styles {
     pub fn settings_field(&self) -> FieldStyle {
         let mut surface = self.dialog_surface();
         surface.shadow = ShadowStyle::default();
+        surface.specular_highlight = gpui::transparent_black();
         surface.border_width_px = 0.0;
         surface.background = gpui::transparent_black();
         match self.ui.spec.composition.field_variant {
@@ -1381,6 +1393,7 @@ impl ContextMenuStyles {
             radius_px: self.menu_radius_px,
             opacity: 1.0,
             shadow: self.menu_shadow.clone(),
+            specular_highlight: self.menu_specular_highlight,
         }
     }
     pub fn separator(&self) -> SeparatorStyle {
@@ -2353,6 +2366,7 @@ pub struct ContextMenuStyles {
     pub menu_border_color: Hsla,
     pub menu_radius_px: f32,
     pub menu_shadow: ShadowStyle,
+    pub menu_specular_highlight: Hsla,
     pub menu_padding_y_px: f32,
     pub menu_submenu_gap_px: f32,
     pub menu_max_height_margin_px: f32,
@@ -2783,6 +2797,8 @@ impl Styles {
         let self_drawn = SelfDrawnStyles::new(theme, sidebar_theme, spec.self_drawn);
         let mut ui = UiStyles::new(settings_theme, spec);
         ui.colors = switch_theme.application_ui_palette();
+        let (menu_specular_highlight, menu_shadow) =
+            delicate_menu_elevation(menu_theme.bg_primary.l >= 0.5);
         let mut menu = ContextMenuStyles {
             menu_item_action_gap_px: 10.0,
             menu_item_check_size_px: 12.0,
@@ -2793,11 +2809,8 @@ impl Styles {
             menu_border_width_px: 1.0,
             menu_border_color: menu_theme.border_secondary,
             menu_radius_px: 8.0,
-            menu_shadow: if is_light {
-                ShadowStyle::default()
-            } else {
-                ui.small_shadow.clone()
-            },
+            menu_shadow,
+            menu_specular_highlight,
             menu_padding_y_px: 6.0,
             menu_submenu_gap_px: 2.0,
             menu_max_height_margin_px: 0.0,
@@ -3369,13 +3382,17 @@ impl Styles {
                 tooltip_viewport_padding_px: 8.0,
                 tooltip_offset_px: 6.0,
                 tooltip_max_width_px: 320.0,
-                tooltip_padding_x_px: 4.0,
+                tooltip_padding_x_px: 8.0,
                 tooltip_padding_y_px: 3.0,
                 tooltip_gap_px: 4.0,
                 tooltip_radius_px: 6.0,
                 tooltip_border_width_px: 1.0,
                 tooltip_bg: with_alpha(ui_theme.bg_elevated, 1.0),
-                tooltip_border_color: with_alpha(ui_theme.border_primary, 0.32),
+                tooltip_border_color: if is_light {
+                    with_alpha(ui_theme.border_tertiary, 0.35)
+                } else {
+                    with_alpha(ui_theme.border_tertiary, 0.20)
+                },
                 tooltip_title_font_size_px: ui_font_size_xs_px,
                 tooltip_title_text_color: ui_theme.text_primary,
                 tooltip_subtitle_font_size_px: ui_font_size_xs_px - 1.0,
@@ -3845,6 +3862,8 @@ impl Styles {
             &mut self.sidebar.sidebar_count_badge_radius_px,
             &mut self.sidebar.sidebar_edit_input_radius_px,
             &mut self.sidebar.file_list_item_thumbnail_radius_px,
+            &mut self.tab_bar.tab_update_button_radius_px,
+            &mut self.tab_bar.tab_history_btn_radius_px,
             &mut self.utility_panel.utility_panel_button_radius_px,
             &mut self.toolbar.toolbar_btn_radius_px,
             &mut self.format_toolbar.format_toolbar_radius_px,
@@ -3875,6 +3894,7 @@ impl Styles {
         self.context_menu.menu_radius_px *= menu_factor;
         self.quick_open.quick_open_panel_radius_px *= menu_factor;
         if self.ui.base_spec.appearance.corners == UiCorners::Full {
+            self.tooltip.tooltip_padding_x_px = self.tooltip.tooltip_padding_x_px.max(10.0);
             self.context_menu.menu_padding_y_px = self
                 .context_menu
                 .menu_padding_y_px
@@ -3911,6 +3931,16 @@ impl Styles {
                 (
                     &mut self.search.search_option_btn_radius_px,
                     self.search.search_option_btn_size_px,
+                ),
+                (
+                    &mut self.tab_bar.tab_update_button_radius_px,
+                    (self.tab_bar.tab_bar_height_px
+                        - self.tab_bar.tab_update_button_height_inset_px)
+                        .max(self.tab_bar.tab_update_button_min_height_px),
+                ),
+                (
+                    &mut self.tab_bar.tab_history_btn_radius_px,
+                    (self.tab_bar.tab_bar_height_px - 8.0).max(1.0),
                 ),
             ] {
                 if *radius > 0.0 {
@@ -4218,16 +4248,16 @@ mod tests {
         {
             let theme = kind.build();
             let styles = Styles::from_theme(&theme, &theme);
-            let expected_shadow = theme.bg_primary.l < 0.5;
-            assert_eq!(
-                !styles.context_menu.surface().shadow.layers.is_empty(),
-                expected_shadow
-            );
-            assert_eq!(
-                !styles.text_input.menu.surface().shadow.layers.is_empty(),
-                expected_shadow
-            );
-            assert!(!styles.search_menu_surface().shadow.layers.is_empty());
+            let menu = styles.context_menu.surface();
+            let input_menu = styles.text_input.menu.surface();
+            let search_menu = styles.search_menu_surface();
+            let tooltip = styles.tooltip_surface();
+            let dialog = styles.dialog_surface();
+            for surface in [&menu, &input_menu, &search_menu, &tooltip, &dialog] {
+                assert!(!surface.shadow.layers.is_empty());
+                assert!(surface.specular_highlight.a > 0.0);
+                assert!(surface.border_width_px > 0.0);
+            }
         }
     }
 
@@ -4428,7 +4458,200 @@ pub struct StatusBarStyle {
     pub title: Hsla,
     pub value: Hsla,
     pub hover: Hsla,
+    pub floating_items: bool,
+    pub bottom_padding_px: f32,
+    pub item_radius_px: f32,
+    pub edge_padding_x_px: f32,
+    pub show_top_border: bool,
 }
+fn delicate_tooltip_elevation(is_light: bool) -> (Hsla, ShadowStyle) {
+    if is_light {
+        (
+            with_alpha(gpui::white(), 0.55),
+            ShadowStyle {
+                layers: vec![
+                    ShadowLayer {
+                        color: crate::theme::ui_shadow_color(0.06),
+                        x_px: 0.0,
+                        y_px: 0.5,
+                        blur_px: 1.5,
+                        spread_px: 0.0,
+                    },
+                    ShadowLayer {
+                        color: crate::theme::ui_shadow_color(0.04),
+                        x_px: 0.0,
+                        y_px: 1.5,
+                        blur_px: 4.0,
+                        spread_px: -0.5,
+                    },
+                ],
+            },
+        )
+    } else {
+        (
+            with_alpha(gpui::white(), 0.05),
+            ShadowStyle {
+                layers: vec![
+                    ShadowLayer {
+                        color: crate::theme::ui_shadow_color(0.12),
+                        x_px: 0.0,
+                        y_px: 0.5,
+                        blur_px: 2.0,
+                        spread_px: 0.0,
+                    },
+                    ShadowLayer {
+                        color: crate::theme::ui_shadow_color(0.07),
+                        x_px: 0.0,
+                        y_px: 2.0,
+                        blur_px: 5.0,
+                        spread_px: -0.5,
+                    },
+                ],
+            },
+        )
+    }
+}
+
+fn delicate_menu_elevation(is_light: bool) -> (Hsla, ShadowStyle) {
+    if is_light {
+        (
+            with_alpha(gpui::white(), 0.60),
+            ShadowStyle {
+                layers: vec![
+                    ShadowLayer {
+                        color: crate::theme::ui_shadow_color(0.07),
+                        x_px: 0.0,
+                        y_px: 1.0,
+                        blur_px: 2.0,
+                        spread_px: 0.0,
+                    },
+                    ShadowLayer {
+                        color: crate::theme::ui_shadow_color(0.05),
+                        x_px: 0.0,
+                        y_px: 3.0,
+                        blur_px: 8.0,
+                        spread_px: -1.5,
+                    },
+                ],
+            },
+        )
+    } else {
+        (
+            with_alpha(gpui::white(), 0.05),
+            ShadowStyle {
+                layers: vec![
+                    ShadowLayer {
+                        color: crate::theme::ui_shadow_color(0.16),
+                        x_px: 0.0,
+                        y_px: 1.0,
+                        blur_px: 2.5,
+                        spread_px: 0.0,
+                    },
+                    ShadowLayer {
+                        color: crate::theme::ui_shadow_color(0.10),
+                        x_px: 0.0,
+                        y_px: 3.0,
+                        blur_px: 9.0,
+                        spread_px: -1.5,
+                    },
+                ],
+            },
+        )
+    }
+}
+
+fn delicate_dialog_elevation(is_light: bool) -> (Hsla, ShadowStyle) {
+    if is_light {
+        (
+            with_alpha(gpui::white(), 0.65),
+            ShadowStyle {
+                layers: vec![
+                    ShadowLayer {
+                        color: crate::theme::ui_shadow_color(0.08),
+                        x_px: 0.0,
+                        y_px: 1.0,
+                        blur_px: 3.0,
+                        spread_px: 0.0,
+                    },
+                    ShadowLayer {
+                        color: crate::theme::ui_shadow_color(0.06),
+                        x_px: 0.0,
+                        y_px: 4.0,
+                        blur_px: 12.0,
+                        spread_px: -2.0,
+                    },
+                ],
+            },
+        )
+    } else {
+        (
+            with_alpha(gpui::white(), 0.055),
+            ShadowStyle {
+                layers: vec![
+                    ShadowLayer {
+                        color: crate::theme::ui_shadow_color(0.18),
+                        x_px: 0.0,
+                        y_px: 1.5,
+                        blur_px: 4.0,
+                        spread_px: 0.0,
+                    },
+                    ShadowLayer {
+                        color: crate::theme::ui_shadow_color(0.11),
+                        x_px: 0.0,
+                        y_px: 5.0,
+                        blur_px: 14.0,
+                        spread_px: -2.0,
+                    },
+                ],
+            },
+        )
+    }
+}
+
+fn floating_pill_elevation(is_light: bool) -> (Hsla, [ShadowLayer; 2]) {
+    if is_light {
+        (
+            with_alpha(gpui::white(), 0.65),
+            [
+                ShadowLayer {
+                    color: crate::theme::ui_shadow_color(0.08),
+                    x_px: 0.0,
+                    y_px: 0.5,
+                    blur_px: 1.5,
+                    spread_px: 0.0,
+                },
+                ShadowLayer {
+                    color: crate::theme::ui_shadow_color(0.05),
+                    x_px: 0.0,
+                    y_px: 1.5,
+                    blur_px: 3.5,
+                    spread_px: -0.5,
+                },
+            ],
+        )
+    } else {
+        (
+            with_alpha(gpui::white(), 0.05),
+            [
+                ShadowLayer {
+                    color: crate::theme::ui_shadow_color(0.16),
+                    x_px: 0.0,
+                    y_px: 1.0,
+                    blur_px: 2.0,
+                    spread_px: 0.0,
+                },
+                ShadowLayer {
+                    color: crate::theme::ui_shadow_color(0.10),
+                    x_px: 0.0,
+                    y_px: 2.0,
+                    blur_px: 5.0,
+                    spread_px: -0.5,
+                },
+            ],
+        )
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct TabSurfaceStyle {
     pub padding_left_px: f32,
@@ -4439,6 +4662,62 @@ pub struct TabSurfaceStyle {
     pub hover_background: Hsla,
     pub border_width_px: f32,
     pub border_color: Hsla,
+    pub floating: bool,
+    pub vertical_inset_px: f32,
+    pub item_gap_px: f32,
+    pub radius_px: f32,
+    pub specular_highlight: Hsla,
+    pub active_shadow: Option<[ShadowLayer; 2]>,
+}
+impl TabSurfaceStyle {
+    pub fn active_shadow_layers(&self, scale: f32) -> Vec<gpui::BoxShadow> {
+        self.active_shadow
+            .map(|layers| {
+                layers
+                    .into_iter()
+                    .map(|s| gpui::BoxShadow {
+                        color: s.color,
+                        offset: gpui::point(gpui::px(s.x_px * scale), gpui::px(s.y_px * scale)),
+                        blur_radius: gpui::px(s.blur_px * scale),
+                        spread_radius: gpui::px(s.spread_px * scale),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+#[derive(Clone, Copy)]
+pub struct EditorSurfaceStyle {
+    pub chrome_background: Hsla,
+    pub background: Hsla,
+    pub border_width_px: f32,
+    pub border_color: Hsla,
+    pub radius_px: f32,
+    pub inset_x_px: f32,
+    pub inset_bottom_px: f32,
+    pub specular_highlight: Hsla,
+    pub shadow: Option<[ShadowLayer; 2]>,
+}
+impl EditorSurfaceStyle {
+    pub fn is_rounded(&self) -> bool {
+        self.radius_px > 0.0
+    }
+
+    pub fn shadow_layers(&self, scale: f32) -> Vec<gpui::BoxShadow> {
+        self.shadow
+            .map(|layers| {
+                layers
+                    .into_iter()
+                    .map(|s| gpui::BoxShadow {
+                        color: s.color,
+                        offset: gpui::point(gpui::px(s.x_px * scale), gpui::px(s.y_px * scale)),
+                        blur_radius: gpui::px(s.blur_px * scale),
+                        spread_radius: gpui::px(s.spread_px * scale),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
 }
 impl UtilityPanelStyles {
     pub fn panel(&self) -> PanelStyle {
@@ -4570,9 +4849,23 @@ impl Styles {
     }
     pub fn status_bar(&self) -> StatusBarStyle {
         let c = self.ui.colors;
-        let background = c.status_background;
+        let corners = self.ui.spec.appearance.corners;
+        let floating_items = corners != UiCorners::Square;
+        let height_px = self.ui.spec.application.status_height_px;
+        let bottom_padding_px = if floating_items { 4.0 } else { 0.0 };
+        let item_height_px = (height_px - bottom_padding_px).max(1.0);
+        let item_radius_px = match corners {
+            UiCorners::Square => 0.0,
+            UiCorners::Half => 6.0,
+            UiCorners::Full => item_height_px * 0.5,
+        };
+        let background = if floating_items {
+            self.tab_bar.tab_bar_bg
+        } else {
+            c.status_background
+        };
         StatusBarStyle {
-            height_px: self.ui.spec.application.status_height_px,
+            height_px,
             font_size_px: self.ui.spec.application.status_font_size_px,
             padding_x_px: self.ui.spec.application.status_padding_x_px,
             item_gap_px: self.ui.spec.application.status_gap_px,
@@ -4587,16 +4880,25 @@ impl Styles {
             title: c.status_title,
             value: c.status_value,
             hover: c.status_hover,
+            floating_items,
+            bottom_padding_px,
+            item_radius_px,
+            edge_padding_x_px: if floating_items { 6.0 } else { 0.0 },
+            show_top_border: !floating_items,
         }
     }
     pub fn status_button(&self) -> ControlStyle {
         let s = self.status_bar();
         let mut c = self.ui.control;
-        c.height_px = s.height_px;
+        c.height_px = if s.floating_items {
+            (s.height_px - s.bottom_padding_px).max(1.0)
+        } else {
+            s.height_px
+        };
         c.padding_x_px = s.padding_x_px;
-        c.radius_px = 0.0;
+        c.radius_px = s.item_radius_px;
         c.gap_px = s.item_gap_px;
-        c.font_size_px = s.font_size_px;
+        c.font_size_px = (s.font_size_px - 1.5).max(9.0);
         c.icon_size_px = s.icon_size_px;
         c.normal.foreground = s.title;
         c.hover = ControlColors {
@@ -4613,16 +4915,136 @@ impl Styles {
     }
     pub fn tab_surface(&self) -> TabSurfaceStyle {
         let s = &self.tab_bar;
+        let corners = self.ui.spec.appearance.corners;
+        let floating = corners != UiCorners::Square;
+        let is_light = self.editor.editor_bg.l >= 0.5;
+        let vertical_inset_px = if floating { 4.0 } else { 0.0 };
+        let pill_height_px = (s.tab_bar_height_px - vertical_inset_px * 2.0).max(1.0);
+        let radius_px = match corners {
+            UiCorners::Square => 0.0,
+            UiCorners::Half => 7.0,
+            UiCorners::Full => pill_height_px * 0.5,
+        };
+        let (specular_highlight, active_shadow) = if floating {
+            let (highlight, shadow) = floating_pill_elevation(is_light);
+            (highlight, Some(shadow))
+        } else {
+            (gpui::transparent_black(), None)
+        };
         TabSurfaceStyle {
             padding_left_px: s.tab_item_padding_left_px,
             padding_right_px: s.tab_item_padding_right_px,
             gap_px: s.tab_item_gap_px,
-            background: s.tab_item_bg,
+            background: if floating {
+                gpui::transparent_black()
+            } else {
+                s.tab_item_bg
+            },
             active_background: s.tab_item_active_bg,
             hover_background: s.tab_item_hover_bg,
             border_width_px: s.tab_item_border_width_px,
             border_color: s.tab_item_border_color,
+            floating,
+            vertical_inset_px,
+            item_gap_px: if floating { 4.0 } else { 0.0 },
+            radius_px,
+            specular_highlight,
+            active_shadow,
         }
+    }
+    pub fn editor_surface(&self) -> EditorSurfaceStyle {
+        let corners = self.ui.spec.appearance.corners;
+        let is_light = self.editor.editor_bg.l >= 0.5;
+        let rounded_specular = if is_light {
+            with_alpha(gpui::white(), 0.60)
+        } else {
+            with_alpha(gpui::white(), 0.045)
+        };
+        let rounded_shadow = if is_light {
+            Some([
+                ShadowLayer {
+                    color: crate::theme::ui_shadow_color(0.06),
+                    x_px: 0.0,
+                    y_px: 1.0,
+                    blur_px: 2.0,
+                    spread_px: 0.0,
+                },
+                ShadowLayer {
+                    color: crate::theme::ui_shadow_color(0.04),
+                    x_px: 0.0,
+                    y_px: 2.0,
+                    blur_px: 6.0,
+                    spread_px: -1.0,
+                },
+            ])
+        } else {
+            Some([
+                ShadowLayer {
+                    color: crate::theme::ui_shadow_color(0.14),
+                    x_px: 0.0,
+                    y_px: 1.0,
+                    blur_px: 3.0,
+                    spread_px: 0.0,
+                },
+                ShadowLayer {
+                    color: crate::theme::ui_shadow_color(0.09),
+                    x_px: 0.0,
+                    y_px: 3.0,
+                    blur_px: 8.0,
+                    spread_px: -1.0,
+                },
+            ])
+        };
+        let rounded_border_color = if is_light {
+            self.tab_bar.tab_bar_border_color
+        } else {
+            with_alpha(
+                self.tab_bar.tab_bar_border_color,
+                self.tab_bar.tab_bar_border_color.a * 0.55,
+            )
+        };
+        match corners {
+            UiCorners::Square => EditorSurfaceStyle {
+                chrome_background: self.editor.editor_bg,
+                background: self.editor.editor_bg,
+                border_width_px: 0.0,
+                border_color: gpui::transparent_black(),
+                radius_px: 0.0,
+                inset_x_px: 0.0,
+                inset_bottom_px: 0.0,
+                specular_highlight: gpui::transparent_black(),
+                shadow: None,
+            },
+            UiCorners::Half => EditorSurfaceStyle {
+                chrome_background: self.tab_bar.tab_bar_bg,
+                background: self.editor.editor_bg,
+                border_width_px: self.tab_bar.tab_bar_border_width_px,
+                border_color: rounded_border_color,
+                radius_px: 10.0,
+                inset_x_px: 6.0,
+                inset_bottom_px: 4.0,
+                specular_highlight: rounded_specular,
+                shadow: rounded_shadow,
+            },
+            UiCorners::Full => EditorSurfaceStyle {
+                chrome_background: self.tab_bar.tab_bar_bg,
+                background: self.editor.editor_bg,
+                border_width_px: self.tab_bar.tab_bar_border_width_px,
+                border_color: rounded_border_color,
+                radius_px: 14.0,
+                inset_x_px: 6.0,
+                inset_bottom_px: 4.0,
+                specular_highlight: rounded_specular,
+                shadow: rounded_shadow,
+            },
+        }
+    }
+    pub fn utility_panel_surface(&self) -> PanelStyle {
+        let mut panel = self.utility_panel.panel();
+        if self.editor_surface().is_rounded() {
+            panel.border_width_px = 0.0;
+        }
+        panel
     }
 }
 
@@ -4860,6 +5282,25 @@ pub struct TreeRowStyle {
     pub cut_opacity: f32,
     pub selected_inset_px: f32,
     pub selected_radius_px: f32,
+    pub specular_highlight: Hsla,
+    pub selected_shadow: Option<[ShadowLayer; 2]>,
+}
+impl TreeRowStyle {
+    pub fn selected_shadow_layers(&self, scale: f32) -> Vec<gpui::BoxShadow> {
+        self.selected_shadow
+            .map(|layers| {
+                layers
+                    .into_iter()
+                    .map(|s| gpui::BoxShadow {
+                        color: s.color,
+                        offset: gpui::point(gpui::px(s.x_px * scale), gpui::px(s.y_px * scale)),
+                        blur_radius: gpui::px(s.blur_px * scale),
+                        spread_radius: gpui::px(s.spread_px * scale),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
 }
 #[derive(Clone, Copy)]
 pub struct FileRowStyle {
@@ -4884,6 +5325,8 @@ impl SidebarStyles {
             cut_opacity: 0.48,
             selected_inset_px: 0.0,
             selected_radius_px: 0.0,
+            specular_highlight: gpui::transparent_black(),
+            selected_shadow: None,
         }
     }
     pub fn file_row(&self) -> FileRowStyle {
@@ -4910,10 +5353,27 @@ impl SidebarStyles {
 impl Styles {
     pub fn sidebar_tree_row(&self) -> TreeRowStyle {
         let mut row = self.sidebar.tree_row();
-        let appearance = self.ui.spec.appearance;
-        if appearance.corners == UiCorners::Full {
-            row.selected_inset_px = 3.0;
-            row.selected_radius_px = (row.height_px - 2.0) * 0.5;
+        let corners = self.ui.spec.appearance.corners;
+        if corners != UiCorners::Square {
+            let tab = self.tab_surface();
+            let sidebar_is_light = self.sidebar.sidebar_bg.l >= 0.5;
+            let editor_is_light = self.editor.editor_bg.l >= 0.5;
+            row.selected_inset_px = 4.0;
+            row.selected_radius_px = match corners {
+                UiCorners::Square => 0.0,
+                UiCorners::Half => tab.radius_px,
+                UiCorners::Full => (row.height_px - 2.0) * 0.5,
+            };
+            row.border_width_px = tab.border_width_px;
+            if sidebar_is_light == editor_is_light {
+                row.selected_background = tab.active_background;
+                row.active_border = tab.border_color;
+            } else {
+                row.active_border = self.sidebar.sidebar_resize_indicator_color;
+            }
+            let (highlight, shadow) = floating_pill_elevation(sidebar_is_light);
+            row.specular_highlight = highlight;
+            row.selected_shadow = Some(shadow);
         }
         row
     }
@@ -5315,7 +5775,7 @@ impl Default for ApplicationMetrics {
             info_share_radius_px: 6.0,
             info_share_opacity: 0.5,
             info_share_hover_opacity: 0.6,
-            status_height_px: 24.0,
+            status_height_px: 29.0,
             status_font_size_px: 12.0,
             status_padding_x_px: 6.0,
             status_gap_px: 4.0,
@@ -5660,6 +6120,7 @@ impl Styles {
             scale_shadow: false,
             opacity: 1.0,
             shadow: s.search_bar_shadow.clone(),
+            specular_highlight: gpui::transparent_black(),
         }
     }
     pub fn search_replace_button(&self) -> ControlStyle {
@@ -5693,6 +6154,7 @@ impl Styles {
             scale_shadow: false,
             opacity,
             shadow: self.ui.small_shadow.clone(),
+            specular_highlight: gpui::transparent_black(),
         }
     }
     pub fn format_button(&self, active: bool) -> ControlStyle {
@@ -5818,6 +6280,7 @@ impl Styles {
             scale_shadow: false,
             opacity: 1.0,
             shadow: ShadowStyle::default(),
+            specular_highlight: gpui::transparent_black(),
         }
     }
     pub fn debugger_picker_surface(&self, slider: bool, alpha: bool) -> SurfaceStyle {

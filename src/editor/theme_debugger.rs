@@ -572,8 +572,9 @@ impl EditorView {
             .overflow_y_scroll()
             .track_scroll(&self.theme_debugger_scroll_handle)
             .bg(panel_bg)
-            .border_l(px(ui_border_width))
-            .border_color(border_color)
+            .when(!self.styles.editor_surface().is_rounded(), |this| {
+                this.border_l(px(ui_border_width)).border_color(border_color)
+            })
             .on_mouse_move(cx.listener(Self::on_theme_debugger_mouse_move))
             .on_mouse_up(
                 MouseButton::Left,

@@ -134,8 +134,21 @@ impl EditorView {
 
     pub(crate) fn render_workspace_strip(&self, cx: &mut Context<Self>) -> AnyElement {
         let ss = self.styles.status_bar();
+        let tab_surface = self.styles.tab_surface();
         let height = self.status_bar_height();
-        let active_background = ss.active_background;
+        let floating_items = ss.floating_items;
+        let strip_height = if floating_items {
+            (height - self.scaled(ss.bottom_padding_px)).max(1.0)
+        } else {
+            height
+        };
+        let item_height = strip_height;
+        let item_radius = self.scaled(ss.item_radius_px);
+        let active_background = if floating_items {
+            tab_surface.active_background
+        } else {
+            ss.active_background
+        };
         let mut remote_badge = self.styles.sidebar_kind_badge(false);
         let font_size = ss.font_size_px - 1.0;
         remote_badge.text.size_px = font_size * 0.8;
@@ -174,11 +187,41 @@ impl EditorView {
                     move || format!("workspace-strip-surface-{key:?}")
                 })
                 .relative()
-                .h_full()
-                .px(px(self.scaled(ss.padding_x_px)))
+                .w_full()
+                .h(px(item_height))
+                .px(px(self.scaled(if floating_items {
+                    self.styles.tab_bar.tab_item_padding_left_px
+                } else {
+                    ss.padding_x_px
+                })))
                 .flex()
                 .items_center()
                 .gap(px(self.scaled(ss.item_gap_px)))
+                .when(floating_items, |this| {
+                    let active_shadow = if item.active {
+                        tab_surface.active_shadow_layers(self.ui_scale)
+                    } else {
+                        Vec::new()
+                    };
+                    this.rounded(px(item_radius))
+                        .border(px(tab_surface.border_width_px))
+                        .border_color(if item.active {
+                            tab_surface.border_color
+                        } else {
+                            gpui::transparent_black()
+                        })
+                        .when(!active_shadow.is_empty(), |this| this.shadow(active_shadow))
+                        .when(
+                            item.active && tab_surface.specular_highlight.a > 0.0,
+                            |this| {
+                                this.child(crate::ui::chrome::specular_top_highlight(
+                                    tab_surface.specular_highlight,
+                                    ss.item_radius_px,
+                                    self.ui_scale,
+                                ))
+                            },
+                        )
+                })
                 .bg(if item.active {
                     active_background
                 } else {
@@ -263,13 +306,17 @@ impl EditorView {
             div()
                 .flex_none()
                 .relative()
-                .h(px(height))
+                .h(px(strip_height))
+                .flex()
+                .items_center()
                 .min_w(px(self.scaled(ss.height_px * 3.0)))
                 .max_w(px(
                     self.scaled(self.styles.tab_bar.tab_item_max_width_px * 0.75)
                 ))
-                .border_r(px(self.scaled(ss.border_width_px)))
-                .border_color(ss.border)
+                .when(!floating_items, |this| {
+                    this.border_r(px(self.scaled(ss.border_width_px)))
+                        .border_color(ss.border)
+                })
                 .on_children_prepainted(move |bounds, _, _| {
                     if let Some(bounds) = bounds.first().copied() {
                         recorded_bounds
@@ -303,7 +350,7 @@ impl EditorView {
             .relative()
             .flex_1()
             .min_w(px(0.0))
-            .h(px(height))
+            .h(px(strip_height))
             .flex()
             .items_center()
             .text_size(px(self.scaled(font_size)))
@@ -356,6 +403,9 @@ impl EditorView {
                     .min_w(px(0.0))
                     .flex()
                     .items_center()
+                    .when(floating_items, |this| {
+                        this.gap(px(self.scaled(ss.item_gap_px)))
+                    })
                     .overflow_x_scroll()
                     .track_scroll(&self.workspace_strip_scroll)
                     .children(children)

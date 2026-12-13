@@ -1192,7 +1192,7 @@ impl EditorView {
             cx,
         );
 
-        crate::ui::panel::panel(ups.panel())
+        crate::ui::panel::panel(self.styles.utility_panel_surface())
             .id("info-panel")
             .min_w(px(0.0))
             .child(

@@ -489,8 +489,10 @@ impl EditorView {
         track_height_px: f32,
         top_px: f32,
     ) -> Option<VerticalScrollbarGeometry> {
-        let top_margin = self.scaled(self.styles.self_drawn.scrollbar.top_margin_px);
-        let bottom_margin = self.scaled(self.styles.self_drawn.scrollbar.bottom_margin_px);
+        let extra_margin = self.rounded_scrollbar_corner_margin();
+        let top_margin = self.scaled(self.styles.self_drawn.scrollbar.top_margin_px) + extra_margin;
+        let bottom_margin =
+            self.scaled(self.styles.self_drawn.scrollbar.bottom_margin_px) + extra_margin;
         let track_top = top_px + top_margin;
         let track_height =
             (track_height_px.max(metrics.viewport_height) - top_margin - bottom_margin).max(1.0);

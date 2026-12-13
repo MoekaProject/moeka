@@ -322,6 +322,12 @@ impl EditorView {
         })
     }
 
+    pub(super) fn sidebar_dir_is_collapsing(&self, path: &std::path::Path) -> bool {
+        self.sidebar_tree_motion
+            .as_ref()
+            .is_some_and(|motion| !motion.expanding && path == motion.path)
+    }
+
     pub(super) fn sidebar_motion_guide_levels(
         &mut self,
         items: &Rc<Vec<SidebarItem>>,

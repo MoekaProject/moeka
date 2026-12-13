@@ -14,7 +14,40 @@ pub(crate) fn button_frame(style: ControlStyle, state: ControlState, scale: f32)
         hovered: true,
         ..state
     });
+    let radius_px = if style.full_round && style.radius_px > 0.0 {
+        style.height_px * 0.5
+    } else {
+        style.radius_px
+    };
+    let bordered_elevation =
+        style.border_width_px > 0.0 && resolved.border.a > 0.0 && !state.disabled && !state.loading;
+    let is_light = if resolved.background.a > 0.05 {
+        resolved.background.l >= 0.5
+    } else {
+        resolved.foreground.l < 0.5
+    };
+    let elevation_shadow = if bordered_elevation {
+        vec![gpui::BoxShadow {
+            color: crate::theme::ui_shadow_color(if is_light { 0.05 } else { 0.11 }),
+            offset: gpui::point(px(0.0), px(0.5 * scale)),
+            blur_radius: px(if is_light { 1.5 } else { 2.0 } * scale),
+            spread_radius: px(0.0),
+        }]
+    } else {
+        Vec::new()
+    };
+    let specular_highlight = if bordered_elevation {
+        crate::theme::with_alpha(gpui::white(), if is_light { 0.50 } else { 0.045 })
+    } else {
+        gpui::transparent_black()
+    };
+    let border_color = if !is_light && resolved.border.a > 0.0 {
+        crate::theme::with_alpha(resolved.border, resolved.border.a * 0.65)
+    } else {
+        resolved.border
+    };
     div()
+        .when(bordered_elevation, |this| this.relative())
         .flex_none()
         .h(px(style.height_px * scale))
         .min_w(px(style.min_width_px * scale))
@@ -23,16 +56,22 @@ pub(crate) fn button_frame(style: ControlStyle, state: ControlState, scale: f32)
         .items_center()
         .justify_center()
         .gap(px(style.gap_px * scale))
-        .rounded(px((if style.full_round && style.radius_px > 0.0 {
-            style.height_px * 0.5
-        } else {
-            style.radius_px
-        }) * if style.scale_radius { scale } else { 1.0 }))
+        .rounded(px(radius_px * if style.scale_radius { scale } else { 1.0 }))
         .border(px(
             style.border_width_px * if style.scale_border { scale } else { 1.0 }
         ))
-        .border_color(resolved.border)
+        .border_color(border_color)
         .bg(resolved.background)
+        .when(!elevation_shadow.is_empty(), |this| {
+            this.shadow(elevation_shadow)
+        })
+        .when(specular_highlight.a > 0.0, |this| {
+            this.child(super::chrome::specular_top_highlight(
+                specular_highlight,
+                radius_px,
+                if style.scale_radius { scale } else { 1.0 },
+            ))
+        })
         .text_size(px(style.font_size_px * scale))
         .font_weight(style.font_weight)
         .text_color(resolved.foreground)

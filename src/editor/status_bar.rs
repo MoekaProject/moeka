@@ -131,8 +131,16 @@ fn convert_text_indentation(
 }
 
 impl EditorView {
+    pub(crate) fn status_bar_visible(&self) -> bool {
+        self.workspace_strip_visible() || (!self.tabs.is_empty() && !self.active_tab_is_settings())
+    }
+
     pub(crate) fn status_bar_height(&self) -> f32 {
-        self.scaled(self.styles.status_bar().height_px)
+        if self.status_bar_visible() {
+            self.scaled(self.styles.status_bar().height_px)
+        } else {
+            0.0
+        }
     }
 
     pub(crate) fn editor_visible_height(&self) -> f32 {
@@ -208,21 +216,29 @@ impl EditorView {
         let cursor_label = self.cursor_status_label();
         let (indent_title, indent_value) = self.indent_settings.status_parts(self.ui_language);
         let language_value = self.language_status_label();
+        let muted_title_color = gpui::Hsla {
+            a: title_color.a * 0.68,
+            ..title_color
+        };
+        let muted_value_color = gpui::Hsla {
+            a: value_color.a * 0.74,
+            ..value_color
+        };
         bar.justify_end()
-            .child(self.render_status_bar_label(cursor_label, value_color))
+            .child(self.render_status_bar_label(cursor_label, muted_value_color))
             .child(self.render_status_bar_button(
                 indent_title,
                 indent_value,
-                title_color,
-                value_color,
+                muted_title_color,
+                muted_value_color,
                 Some(StatusBarAction::OpenIndentationMenu),
                 cx,
             ))
             .child(self.render_status_bar_button(
                 crate::i18n::status_language_label(self.ui_language),
                 language_value,
-                title_color,
-                value_color,
+                muted_title_color,
+                muted_value_color,
                 Some(StatusBarAction::OpenLanguagePicker),
                 cx,
             ))
@@ -289,11 +305,13 @@ impl EditorView {
     }
 
     fn render_status_bar_label(&self, label: String, color: gpui::Hsla) -> AnyElement {
+        let ss = self.styles.status_bar();
         div()
-            .px(px(self.scaled(self.styles.status_bar().padding_x_px)))
+            .px(px(self.scaled(ss.padding_x_px)))
             .h_full()
             .flex()
             .items_center()
+            .text_size(px(self.scaled((ss.font_size_px - 1.5).max(9.0))))
             .text_color(color)
             .child(label)
             .into_any_element()
@@ -328,8 +346,10 @@ impl EditorView {
             },
             self.ui_scale,
         )
-        .border_l(px(ss.border_width_px))
-        .border_color(ss.border)
+        .when(!ss.floating_items, |this| {
+            this.border_l(px(ss.border_width_px))
+                .border_color(ss.border)
+        })
         .gap(px(0.0))
         .child(div().text_color(title_color).child(format!("{}: ", title)))
         .child(div().text_color(value_color).child(value))
@@ -362,6 +382,8 @@ impl EditorView {
         div()
             .h_full()
             .flex_none()
+            .flex()
+            .items_center()
             .when_some(bounds_cell, |this, bounds_cell| {
                 this.on_children_prepainted(move |bounds: Vec<gpui::Bounds<gpui::Pixels>>, _, _| {
                     bounds_cell.set(bounds.first().copied());

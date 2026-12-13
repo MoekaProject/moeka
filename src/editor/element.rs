@@ -2953,25 +2953,20 @@ fn push_checkbox_visuals(
         + (checkbox_styles.checkbox_hover_opacity - checkbox_styles.checkbox_default_opacity)
             * hover;
 
-    if hover > 0.0 {
-        let padding = px(editor.scaled(checkbox_styles.checkbox_hit_padding_px));
-        let background = Bounds::new(
-            checkbox_bounds.origin - point(padding, padding),
-            checkbox_bounds.size + size(padding * 2.0, padding * 2.0),
-        );
-        gutter_quads.push(quad(
-            background,
-            Corners::all(corner_radius + padding),
-            gpui::interpolate_color(
-                gpui::transparent_black(),
-                checkbox_styles.checkbox_hover_bg,
-                hover,
-            ),
-            px(0.0),
-            gpui::transparent_black(),
-            BorderStyle::default(),
-        ));
-    }
+    let is_light = editor.styles.editor.editor_bg.l >= 0.5;
+    let shadow_offset = px(editor.scaled(0.75));
+    let shadow_color = crate::theme::ui_shadow_color(if is_light { 0.07 } else { 0.13 });
+    gutter_quads.push(quad(
+        Bounds::new(
+            checkbox_bounds.origin + point(px(0.0), shadow_offset),
+            checkbox_bounds.size,
+        ),
+        Corners::all(corner_radius),
+        shadow_color,
+        px(0.0),
+        gpui::transparent_black(),
+        BorderStyle::default(),
+    ));
 
     if checked {
         let mut checkbox_bg = checkbox_styles.checkbox_checked_bg;
@@ -2984,6 +2979,20 @@ fn push_checkbox_visuals(
             gpui::transparent_black(),
             BorderStyle::default(),
         ));
+        if hover > 0.0 {
+            gutter_quads.push(quad(
+                checkbox_bounds,
+                Corners::all(corner_radius),
+                gpui::interpolate_color(
+                    gpui::transparent_black(),
+                    crate::theme::with_alpha(gpui::white(), if is_light { 0.14 } else { 0.10 }),
+                    hover,
+                ),
+                px(0.0),
+                gpui::transparent_black(),
+                BorderStyle::default(),
+            ));
+        }
         let icon_size = checkbox_size * checkbox_styles.checkbox_check_icon_scale;
         let icon_offset = (checkbox_size - icon_size) / 2.0;
         let mut icon_color = checkbox_styles.checkbox_check_icon_color;
@@ -2997,14 +3006,52 @@ fn push_checkbox_visuals(
             icon_color,
         ));
     } else {
+        let fill_color = if hover > 0.0 {
+            gpui::interpolate_color(
+                gpui::transparent_black(),
+                checkbox_styles.checkbox_hover_bg,
+                hover,
+            )
+        } else {
+            gpui::transparent_black()
+        };
         let mut border_color = checkbox_styles.checkbox_border_color;
         border_color.a *= checkbox_opacity;
         gutter_quads.push(quad(
             checkbox_bounds,
             Corners::all(corner_radius),
-            gpui::transparent_black(),
+            fill_color,
             px(editor.scaled(checkbox_styles.checkbox_border_width_px)),
             border_color,
+            BorderStyle::default(),
+        ));
+    }
+
+    let highlight_inset = (f32::from(corner_radius) * 0.65).max(1.0);
+    let highlight_width = (checkbox_size - highlight_inset * 2.0).max(0.0);
+    if highlight_width > 0.0 {
+        let border_inset = if checked {
+            0.0
+        } else {
+            editor.scaled(checkbox_styles.checkbox_border_width_px)
+        };
+        let highlight_color = if checked {
+            crate::theme::with_alpha(gpui::white(), if is_light { 0.30 } else { 0.16 })
+        } else {
+            crate::theme::with_alpha(gpui::white(), if is_light { 0.50 } else { 0.06 })
+        };
+        gutter_quads.push(quad(
+            Bounds::new(
+                point(
+                    px(checkbox_x + highlight_inset),
+                    px(checkbox_y + border_inset),
+                ),
+                size(px(highlight_width), px(1.0)),
+            ),
+            Corners::all(px(0.0)),
+            highlight_color,
+            px(0.0),
+            gpui::transparent_black(),
             BorderStyle::default(),
         ));
     }
@@ -15014,7 +15061,35 @@ impl Element for EditorElement {
             );
         }
 
-        if let Some(highlight) = prepaint.line_highlight.take() {
+        if let Some(mut highlight) = prepaint.line_highlight.take() {
+            let es = self.editor.read(cx).styles.editor_surface();
+            if es.is_rounded() {
+                let inner_radius =
+                    (self.editor.read(cx).scaled(es.radius_px) - es.border_width_px).max(0.0);
+                let top_dist = f32::from(highlight.bounds.origin.y - bounds.origin.y);
+                let bottom_dist = f32::from(
+                    (bounds.origin.y + bounds.size.height)
+                        - (highlight.bounds.origin.y + highlight.bounds.size.height),
+                );
+                let top_r = if top_dist < inner_radius {
+                    px((inner_radius - top_dist.max(0.0)).max(0.0))
+                } else {
+                    px(0.0)
+                };
+                let bottom_r = if bottom_dist < inner_radius {
+                    px((inner_radius - bottom_dist.max(0.0)).max(0.0))
+                } else {
+                    px(0.0)
+                };
+                if top_r > px(0.0) || bottom_r > px(0.0) {
+                    highlight.corner_radii = Corners {
+                        top_left: top_r,
+                        top_right: top_r,
+                        bottom_right: bottom_r,
+                        bottom_left: bottom_r,
+                    };
+                }
+            }
             window.paint_quad(highlight);
         }
 

@@ -433,8 +433,7 @@ impl gpui::Render for FrontMatterTypeMenuTooltip {
         let editor = self.editor.read(cx);
         let styles = &editor.styles.tooltip;
         let font_size = editor.scaled(styles.tooltip_title_font_size_px);
-        let mut surface = editor.styles.tooltip_surface();
-        surface.shadow = crate::style::ShadowStyle::default();
+        let surface = editor.styles.tooltip_surface();
         crate::ui::surface::surface(&surface, editor.ui_scale)
             .max_w(px(editor.scaled(styles.tooltip_max_width_px)))
             .px(px(editor.scaled(styles.tooltip_padding_x_px)))

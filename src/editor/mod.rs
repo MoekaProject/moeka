@@ -4099,12 +4099,34 @@ impl EditorView {
             && self.editor_scrollbar_max_scroll() > 1.0
     }
 
+    pub(super) fn rounded_scrollbar_corner_margin(&self) -> f32 {
+        match self.styles.ui.spec.appearance.corners {
+            crate::style::UiCorners::Square => 0.0,
+            crate::style::UiCorners::Half => self.scaled(5.0),
+            crate::style::UiCorners::Full => self.scaled(7.0),
+        }
+    }
+
+    fn editor_scrollbar_corner_margin(&self) -> f32 {
+        let pane_width = self.pane_bounds.get(&self.focused_pane_id).map_or_else(
+            || (self.last_window_width - self.sidebar_width() - self.right_panel_width()).max(1.0),
+            |bounds| f32::from(bounds.size.width),
+        );
+        if self.minimap_width(pane_width) > 0.0 && !self.minimap_display_is_left() {
+            0.0
+        } else {
+            self.rounded_scrollbar_corner_margin()
+        }
+    }
+
     fn editor_scrollbar_track_top(&self) -> f32 {
         self.scaled(self.styles.self_drawn.scrollbar.top_margin_px)
+            + self.editor_scrollbar_corner_margin()
     }
 
     fn editor_scrollbar_track_bottom_margin(&self) -> f32 {
         self.scaled(self.styles.self_drawn.scrollbar.bottom_margin_px)
+            + self.editor_scrollbar_corner_margin()
     }
 
     fn editor_scrollbar_track_height(&self) -> f32 {

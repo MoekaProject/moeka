@@ -751,13 +751,32 @@ impl EditorView {
                 CursorStyle::Arrow
             })
             .bg(style.colors.placeholder)
+            .when(self.styles.editor_surface().is_rounded(), |lane| {
+                let es = self.styles.editor_surface();
+                let inner_radius = (self.scaled(es.radius_px) - es.border_width_px).max(0.0);
+                if self.minimap_display_is_left() {
+                    lane.rounded_tl(px(inner_radius))
+                        .rounded_bl(px(inner_radius))
+                } else {
+                    lane.rounded_tr(px(inner_radius))
+                        .rounded_br(px(inner_radius))
+                }
+            })
             .when(self.minimap_display_is_left(), |lane| {
                 lane.pr(px(style.border_width_px))
             })
             .when(!self.minimap_display_is_left(), |lane| {
                 lane.pl(px(style.border_width_px))
             })
-            .child(
+            .child({
+                let es = self.styles.editor_surface();
+                let is_rounded = es.is_rounded();
+                let inner_radius = if is_rounded {
+                    (self.scaled(es.radius_px) - es.border_width_px).max(0.0)
+                } else {
+                    0.0
+                };
+                let minimap_left = self.minimap_display_is_left();
                 canvas(
                     move |bounds, _, cx| {
                         editor.update(cx, |this, _| {
@@ -811,11 +830,44 @@ impl EditorView {
                                 hover,
                             )
                         };
-                        window.paint_quad(gpui::fill(thumb, handle_fill));
+                        let mut thumb_quad = gpui::fill(thumb, handle_fill);
+                        if is_rounded && inner_radius > 0.0 {
+                            let thumb_top = projection.thumb_top as f32;
+                            let thumb_bottom = thumb_top + projection.thumb_height as f32;
+                            let track_h = f32::from(bounds.size.height);
+                            let top_r = if thumb_top < inner_radius {
+                                px((inner_radius - thumb_top).max(0.0))
+                            } else {
+                                px(0.0)
+                            };
+                            let bottom_r = if thumb_bottom > track_h - inner_radius {
+                                px((thumb_bottom - (track_h - inner_radius))
+                                    .min(inner_radius)
+                                    .max(0.0))
+                            } else {
+                                px(0.0)
+                            };
+                            thumb_quad.corner_radii = if minimap_left {
+                                gpui::Corners {
+                                    top_left: top_r,
+                                    top_right: px(0.0),
+                                    bottom_right: px(0.0),
+                                    bottom_left: bottom_r,
+                                }
+                            } else {
+                                gpui::Corners {
+                                    top_left: px(0.0),
+                                    top_right: top_r,
+                                    bottom_right: bottom_r,
+                                    bottom_left: px(0.0),
+                                }
+                            };
+                        }
+                        window.paint_quad(thumb_quad);
                     },
                 )
-                .size_full(),
-            )
+                .size_full()
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {

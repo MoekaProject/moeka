@@ -1948,6 +1948,8 @@ impl EditorView {
             .min_w(px(self.scaled(ts.tab_item_min_width_px)))
             .max_w(px(self.scaled(ts.tab_item_max_width_px)))
             .flex_none()
+            .flex()
+            .items_center()
             // Dim the source tab while dragging
             .when(is_being_dragged, |this: gpui::Stateful<gpui::Div>| {
                 this.opacity(source_opacity)
@@ -2061,6 +2063,7 @@ impl EditorView {
                     tab_surface_height,
                     is_active,
                 )
+                .w_full()
                 .when(true, |this| {
                     this.when(tab_kind == TabKind::Editor, |this| {
                         this.child(self.render_tab_file_indicator(tab, is_active))
@@ -2144,7 +2147,7 @@ impl EditorView {
                         Some(crate::editor::shortcut::hint("secondary-w")),
                     ))
                 })
-                .when(!is_active, |this| {
+                .when(!is_active && !tab_surface_style.floating, |this| {
                     this.child(
                         div()
                             .absolute()
@@ -2714,7 +2717,19 @@ impl EditorView {
         let is_top_left_pane = pane_id == self.top_left_pane_id();
         let is_top_right_pane = pane_id == self.top_right_pane_id();
         let ts = &self.styles.tab_bar;
-        let inner_height = (self.tab_bar_height() - ts.tab_bar_border_width_px).max(0.0);
+        let tab_surface = self.styles.tab_surface();
+        let floating_tabs = tab_surface.floating;
+        let pill_height = if floating_tabs {
+            (self.tab_bar_height() - self.scaled(tab_surface.vertical_inset_px * 2.0)).max(1.0)
+        } else {
+            (self.tab_bar_height() - ts.tab_bar_border_width_px).max(0.0)
+        };
+        let pill_radius = self.scaled(tab_surface.radius_px);
+        let inner_height = if floating_tabs {
+            self.tab_bar_height()
+        } else {
+            (self.tab_bar_height() - ts.tab_bar_border_width_px).max(0.0)
+        };
         let end_drop_indicator_color = ts.tab_drop_indicator_color;
         let end_drop_indicator_width = ts.tab_drop_indicator_width_px;
         let current_tab_ids: Vec<String> = self.tabs.iter().map(|tab| tab.id.clone()).collect();
@@ -2796,19 +2811,29 @@ impl EditorView {
                 ),
                 1.0,
             )
-            .h(px(inner_height))
-            .w(px(self.scaled(ts.tab_new_width_px)))
+            .h(px(pill_height))
+            .w(px(if floating_tabs {
+                pill_height
+            } else {
+                self.scaled(ts.tab_new_width_px)
+            }))
             .flex_none()
             .flex()
             .justify_center()
             .items_center()
-            .border_r(px(ts.tab_item_border_width_px))
-            .border_color(gpui::transparent_black())
-            .hover(move |style| {
-                style
-                    .text_color(new_hover_color)
-                    .bg(new_hover_bg)
-                    .border_color(ts.tab_item_border_color)
+            .when(floating_tabs, |this| {
+                this.rounded(px(pill_radius))
+                    .hover(move |style| style.text_color(new_hover_color).bg(new_hover_bg))
+            })
+            .when(!floating_tabs, |this| {
+                this.border_r(px(ts.tab_item_border_width_px))
+                    .border_color(gpui::transparent_black())
+                    .hover(move |style| {
+                        style
+                            .text_color(new_hover_color)
+                            .bg(new_hover_bg)
+                            .border_color(ts.tab_item_border_color)
+                    })
             })
             .child("+")
             .on_mouse_down(
@@ -2835,6 +2860,8 @@ impl EditorView {
             .h(px(inner_height))
             .min_w(px(end_drop_target_width))
             .flex_1()
+            .flex()
+            .items_center()
             .child(new_tab_button)
             .drag_over::<DraggedTab>(move |style, dragged, _, _| {
                 if dragged.source_pane_id != pane_id
@@ -2894,7 +2921,11 @@ impl EditorView {
 
         let can_nav_back = self.can_navigate_tab_history_back();
         let can_nav_forward = self.can_navigate_tab_history_forward();
-        let history_button_size = self.tab_bar_height();
+        let history_button_size = if floating_tabs {
+            pill_height
+        } else {
+            self.tab_bar_height()
+        };
         let history_icon_size = self.scaled(ts.tab_history_btn_icon_size_px);
         let history_button =
             |id: &'static str,
@@ -2904,13 +2935,17 @@ impl EditorView {
                 div()
                     .id(id)
                     .w(px(history_button_size))
-                    .h(px(inner_height))
+                    .h(px(pill_height))
                     .flex_none()
                     .flex()
                     .items_center()
                     .justify_center()
                     .group("tab-history-button")
-                    .bg(ts.tab_history_btn_bg)
+                    .bg(if floating_tabs {
+                        gpui::transparent_black()
+                    } else {
+                        ts.tab_history_btn_bg
+                    })
                     .opacity(if enabled {
                         ts.tab_history_btn_enabled_opacity
                     } else {
@@ -2954,9 +2989,14 @@ impl EditorView {
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(0.0))
-            .border_r(px(self.scaled(ts.tab_history_group_border_width_px)))
-            .border_color(ts.tab_history_group_border_color)
+            .when(floating_tabs, |this| {
+                this.gap(px(self.scaled(2.0))).px(px(self.scaled(4.0)))
+            })
+            .when(!floating_tabs, |this| {
+                this.gap(px(0.0))
+                    .border_r(px(self.scaled(ts.tab_history_group_border_width_px)))
+                    .border_color(ts.tab_history_group_border_color)
+            })
             .child(history_button(
                 "tab-bar-history-back",
                 "assets/icons/navigation/arrow-left.svg",
@@ -3055,15 +3095,17 @@ impl EditorView {
                     }
                 }),
             )
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .h(px(ts.tab_bar_border_width_px))
-                    .bg(ts.tab_bar_border_color),
-            )
+            .when(!floating_tabs, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .h(px(ts.tab_bar_border_width_px))
+                        .bg(ts.tab_bar_border_color),
+                )
+            })
             .when(is_top_left_pane, |this| this.child(left_controls_group))
             .child(
                 div()
@@ -3072,7 +3114,14 @@ impl EditorView {
                     .h_full()
                     .min_w(px(0.0))
                     .flex()
-                    .items_start()
+                    .when(floating_tabs, |this| {
+                        this.items_center()
+                            .gap(px(self.scaled(tab_surface.item_gap_px)))
+                            .when(!is_top_left_pane, |this| {
+                                this.pl(px(self.scaled(self.styles.editor_surface().inset_x_px)))
+                            })
+                    })
+                    .when(!floating_tabs, |this| this.items_start())
                     .overflow_x_scroll()
                     .track_scroll(&self.tab_bar_scroll_handle)
                     .on_mouse_down(

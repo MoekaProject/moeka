@@ -358,14 +358,20 @@ impl EditorView {
         let ss = &self.styles.sidebar;
         let separator = self.styles.workspace_roots_separator();
         // Same height as the editor status bar so the two bottom edges line up.
+        let status_bar = self.styles.status_bar();
         div()
             .w_full()
-            .h(px(self.status_bar_height()))
+            .h(px(self.scaled(status_bar.height_px)))
             .flex_none()
             .flex()
             .flex_col()
-            .border_t(px(separator.thickness_px))
-            .border_color(separator.color)
+            .when(status_bar.bottom_padding_px > 0.0, |this| {
+                this.pb(px(self.scaled(status_bar.bottom_padding_px)))
+            })
+            .when(status_bar.show_top_border, |this| {
+                this.border_t(px(separator.thickness_px))
+                    .border_color(separator.color)
+            })
             .child(
                 crate::ui::list::tree_row(
                     self.styles.sidebar_tree_row(),
@@ -1075,11 +1081,12 @@ impl EditorView {
             None
         };
         let closing = self.sidebar_row_is_closing(&item.path);
+        let collapsing = self.sidebar_dir_is_collapsing(&item.path);
         let visual = self.render_file_tree_row_visual(FileTreeRowVisualSpec {
             name: &item.name,
             depth: item.depth,
             is_dir: item.is_dir,
-            is_expanded: item.is_expanded,
+            is_expanded: item.is_expanded && !closing && !collapsing,
             selected: is_selected,
             focused: is_focused,
             active_guide_levels,
@@ -1545,10 +1552,16 @@ impl EditorView {
                 this.border_r(px(self.scaled(ss.sidebar_resize_active_indicator_width_px)))
                     .border_color(ss.sidebar_resize_active_indicator_color)
             })
-            .when(!self.sidebar_resizing, |this| {
-                this.border_r(px(ss.sidebar_resize_indicator_width_px))
-                    .border_color(ss.sidebar_resize_indicator_color)
-            })
+            .when(
+                !self.sidebar_resizing
+                    && (!self.styles.editor_surface().is_rounded()
+                        || self.file_list_visible
+                        || self.workspace_search_visible),
+                |this| {
+                    this.border_r(px(ss.sidebar_resize_indicator_width_px))
+                        .border_color(ss.sidebar_resize_indicator_color)
+                },
+            )
             .child(top_spacer)
             .when(has_root, |this| this.child(self.render_sidebar_filter(cx)))
             .when(has_root || !starred_files.is_empty(), |this| {

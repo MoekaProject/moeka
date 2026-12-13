@@ -11,12 +11,14 @@ pub(crate) fn panel(style: PanelStyle) -> Div {
         .flex_col()
         .bg(style.background)
         .border_color(style.border_color)
-        .when(style.side == PanelSide::Left, |this| {
-            this.border_l(px(style.border_width_px))
-        })
-        .when(style.side == PanelSide::Right, |this| {
-            this.border_r(px(style.border_width_px))
-        })
+        .when(
+            style.side == PanelSide::Left && style.border_width_px > 0.0,
+            |this| this.border_l(px(style.border_width_px)),
+        )
+        .when(
+            style.side == PanelSide::Right && style.border_width_px > 0.0,
+            |this| this.border_r(px(style.border_width_px)),
+        )
 }
 
 pub(crate) fn header(style: PanelHeaderStyle, scale: f32) -> Div {

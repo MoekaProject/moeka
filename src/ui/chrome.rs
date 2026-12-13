@@ -8,18 +8,51 @@ pub(crate) fn status_bar(style: StatusBarStyle, scale: f32, padding_left_px: f32
         .flex_none()
         .flex()
         .items_center()
-        .pl(px(padding_left_px * scale))
-        .pr(px(0.0))
-        .border_t(px(style.border_width_px))
-        .border_color(style.border)
+        .pl(px((padding_left_px + style.edge_padding_x_px) * scale))
+        .pr(px(style.edge_padding_x_px * scale))
+        .when(style.bottom_padding_px > 0.0, |this| {
+            this.pb(px(style.bottom_padding_px * scale))
+        })
+        .when(style.floating_items, |this| {
+            this.gap(px(style.item_gap_px * scale))
+        })
+        .when(style.show_top_border, |this| {
+            this.border_t(px(style.border_width_px))
+                .border_color(style.border)
+        })
         .bg(style.background)
         .text_size(px(style.font_size_px * scale))
 }
 
+pub(crate) fn specular_top_highlight(color: gpui::Hsla, radius_px: f32, scale: f32) -> Div {
+    let inset = if radius_px > 0.0 {
+        (radius_px * 0.65 * scale).max(2.0)
+    } else {
+        0.0
+    };
+    div()
+        .absolute()
+        .top_0()
+        .left(px(inset))
+        .right(px(inset))
+        .h(px(1.0))
+        .bg(color)
+}
+
 pub(crate) fn tab_surface(style: TabSurfaceStyle, scale: f32, height: f32, active: bool) -> Div {
+    let pill_height = if style.floating {
+        (height - style.vertical_inset_px * 2.0 * scale).max(1.0)
+    } else {
+        height
+    };
+    let active_shadow = if style.floating && active {
+        style.active_shadow_layers(scale)
+    } else {
+        Vec::new()
+    };
     div()
         .relative()
-        .h(px(height))
+        .h(px(pill_height))
         .pl(px(style.padding_left_px * scale))
         .pr(px(style.padding_right_px * scale))
         .flex()
@@ -30,8 +63,30 @@ pub(crate) fn tab_surface(style: TabSurfaceStyle, scale: f32, height: f32, activ
         } else {
             style.background
         })
-        .border_r(px(style.border_width_px))
-        .border_color(style.border_color)
+        .when(style.floating, |this| {
+            this.rounded(px(style.radius_px * scale))
+                .border(px(style.border_width_px))
+                .border_color(if active {
+                    style.border_color
+                } else {
+                    gpui::transparent_black()
+                })
+        })
+        .when(!active_shadow.is_empty(), |this| this.shadow(active_shadow))
+        .when(
+            style.floating && active && style.specular_highlight.a > 0.0,
+            |this| {
+                this.child(specular_top_highlight(
+                    style.specular_highlight,
+                    style.radius_px,
+                    scale,
+                ))
+            },
+        )
+        .when(!style.floating, |this| {
+            this.border_r(px(style.border_width_px))
+                .border_color(style.border_color)
+        })
         .when(!active, |this| {
             this.hover(move |s| s.bg(style.hover_background))
         })

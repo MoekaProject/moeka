@@ -6,6 +6,7 @@ use crate::style::{SeparatorStyle, SurfaceStyle};
 /// scrolling, dismissal and focus trapping are owned by the composition.
 pub(crate) fn surface(style: &SurfaceStyle, scale: f32) -> Div {
     div()
+        .when(style.specular_highlight.a > 0.0, |this| this.relative())
         .bg(style.background)
         .text_color(style.foreground)
         .border(px(
@@ -19,6 +20,13 @@ pub(crate) fn surface(style: &SurfaceStyle, scale: f32) -> Div {
                 .layers(if style.scale_shadow { scale } else { 1.0 }),
         )
         .opacity(style.opacity)
+        .when(style.specular_highlight.a > 0.0, |this| {
+            this.child(super::chrome::specular_top_highlight(
+                style.specular_highlight,
+                style.radius_px,
+                scale,
+            ))
+        })
 }
 
 pub(crate) fn menu_scroll_area(id: impl Into<ElementId>) -> Stateful<Div> {

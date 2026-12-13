@@ -368,6 +368,7 @@ impl EditorView {
                 this.child(
                     div()
                         .id("utility-panel-column")
+                        .relative()
                         .h_full()
                         .w(px(panel_w))
                         .flex()
@@ -379,10 +380,17 @@ impl EditorView {
                                 .w_full()
                                 .flex_none()
                                 .bg(self.styles.tab_bar.tab_bar_bg)
-                                .when(panel_top_offset > 0.0, |this| {
-                                    this.border_b(px(self.styles.tab_bar.tab_bar_border_width_px))
-                                        .border_color(self.styles.tab_bar.tab_bar_border_color)
-                                })
+                                .when(
+                                    panel_top_offset > 0.0
+                                        && !self.styles.editor_surface().is_rounded(),
+                                    |this| {
+                                        this.border_b(px(self
+                                            .styles
+                                            .tab_bar
+                                            .tab_bar_border_width_px))
+                                            .border_color(self.styles.tab_bar.tab_bar_border_color)
+                                    },
+                                )
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(Self::on_tab_bar_drag_space_mouse_down),
@@ -401,108 +409,104 @@ impl EditorView {
                                         .h_full()
                                         .w(px(panel_layout_w))
                                         .child(self.render_utility_panel(cx)),
-                                )
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("utility-panel-resize-handle")
+                                .absolute()
+                                // Span the full column height (including the
+                                // tab bar spacer) so the resize indicator runs
+                                // continuously to the top of the window.
+                                .left(px(0.0))
+                                .top_0()
+                                .w(px(handle_width))
+                                .h_full()
+                                .group("utility-panel-resize")
+                                .cursor(CursorStyle::ResizeLeftRight)
                                 .child(
+                                    // Hover highlight on the panel's
+                                    // left border.
                                     div()
-                                        .id("utility-panel-resize-handle")
                                         .absolute()
-                                        // Keep the whole hit area inside the
-                                        // clipped panel wrap. Previously half
-                                        // of it was clipped, making border
-                                        // hover difficult to trigger.
                                         .left(px(0.0))
                                         .top_0()
-                                        .w(px(handle_width))
+                                        .w(px(hover_indicator_width))
                                         .h_full()
-                                        .group("utility-panel-resize")
-                                        .cursor(CursorStyle::ResizeLeftRight)
-                                        .child(
-                                            // Hover highlight on the panel's
-                                            // left border.
-                                            div()
-                                                .absolute()
-                                                .left(px(0.0))
-                                                .top_0()
-                                                .w(px(hover_indicator_width))
-                                                .h_full()
-                                                .group_hover(
-                                                    "utility-panel-resize",
-                                                    move |style| {
-                                                        style.bg(hover_indicator_color)
-                                                    },
-                                                ),
-                                        )
-                                        .on_mouse_move(cx.listener(
-                                            |this, event: &MouseMoveEvent, window, cx| {
-                                                if this.utility_panel_resizing {
-                                                    let window_width =
-                                                        f32::from(window.bounds().size.width);
-                                                    let active_panel =
-                                                        this.active_resizable_utility_panel();
-                                                    let (min_w, max_w) = active_panel
-                                                        .map(|panel| {
-                                                            this.utility_panel_resize_bounds_for(panel)
-                                                        })
-                                                        .unwrap_or_else(|| {
-                                                            (
-                                                                this.scaled(
-                                                                    this.styles
-                                                                        .utility_panel
-                                                                        .utility_panel_resize_min_width_px,
-                                                                ),
-                                                                this.scaled(
-                                                                    this.styles
-                                                                        .utility_panel
-                                                                        .utility_panel_resize_max_width_px,
-                                                                ),
-                                                            )
-                                                        });
-                                                    let new_width =
-                                                        window_width - f32::from(event.position.x);
-                                                    let new_width = clamp_resize_dimension(
-                                                        new_width, min_w, max_w,
-                                                    );
-                                                    if let Some(panel) =
-                                                        this.active_resizable_utility_panel()
-                                                    {
-                                                        this.set_utility_panel_custom_width_for(
-                                                            panel,
-                                                            Some(new_width),
-                                                        );
-                                                    }
+                                        .when(self.utility_panel_resizing, |style| {
+                                            style.bg(hover_indicator_color)
+                                        })
+                                        .group_hover("utility-panel-resize", move |style| {
+                                            style.bg(hover_indicator_color)
+                                        }),
+                                )
+                                .on_mouse_move(cx.listener(
+                                    |this, event: &MouseMoveEvent, window, cx| {
+                                        if this.utility_panel_resizing {
+                                            let window_width =
+                                                f32::from(window.bounds().size.width);
+                                            let active_panel =
+                                                this.active_resizable_utility_panel();
+                                            let (min_w, max_w) = active_panel
+                                                .map(|panel| {
+                                                    this.utility_panel_resize_bounds_for(panel)
+                                                })
+                                                .unwrap_or_else(|| {
+                                                    (
+                                                        this.scaled(
+                                                            this.styles
+                                                                .utility_panel
+                                                                .utility_panel_resize_min_width_px,
+                                                        ),
+                                                        this.scaled(
+                                                            this.styles
+                                                                .utility_panel
+                                                                .utility_panel_resize_max_width_px,
+                                                        ),
+                                                    )
+                                                });
+                                            let new_width =
+                                                window_width - f32::from(event.position.x);
+                                            let new_width =
+                                                clamp_resize_dimension(new_width, min_w, max_w);
+                                            if let Some(panel) =
+                                                this.active_resizable_utility_panel()
+                                            {
+                                                this.set_utility_panel_custom_width_for(
+                                                    panel,
+                                                    Some(new_width),
+                                                );
+                                            }
 
-                                                    this.set_utility_panel_width_immediately(
-                                                        new_width,
-                                                    );
-                                                    cx.notify();
-                                                }
-                                            },
-                                        ))
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                                                window.prevent_default();
-                                                cx.stop_propagation();
-                                                this.tab_drag_candidate_id = None;
-                                                this.tab_dragging_id = None;
-                                                this.utility_panel_resizing = true;
-                                                cx.notify();
-                                            }),
-                                        )
-                                        .on_mouse_up(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _, _, cx| {
-                                                this.utility_panel_resizing = false;
-                                                cx.notify();
-                                            }),
-                                        )
-                                        .on_mouse_up_out(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _, _, cx| {
-                                                this.utility_panel_resizing = false;
-                                                cx.notify();
-                                            }),
-                                        ),
+                                            this.set_utility_panel_width_immediately(new_width);
+                                            cx.notify();
+                                        }
+                                    },
+                                ))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                                        window.prevent_default();
+                                        cx.stop_propagation();
+                                        this.tab_drag_candidate_id = None;
+                                        this.tab_dragging_id = None;
+                                        this.utility_panel_resizing = true;
+                                        cx.notify();
+                                    }),
+                                )
+                                .on_mouse_up(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.utility_panel_resizing = false;
+                                        cx.notify();
+                                    }),
+                                )
+                                .on_mouse_up_out(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.utility_panel_resizing = false;
+                                        cx.notify();
+                                    }),
                                 ),
                         ),
                 )
@@ -1528,7 +1532,7 @@ impl Render for EditorView {
                 .relative()
                 .flex()
                 .flex_row()
-                .bg(self.styles.editor.editor_bg)
+                .bg(self.styles.editor_surface().chrome_background)
                 .child(
                     div()
                         .id("workspace-main-column")
@@ -1542,12 +1546,73 @@ impl Render for EditorView {
                             // Empty state: no tabs open
                             let bg_hover = self.styles.sidebar.sidebar_item_hover_bg;
                             let btn_color = self.styles.sidebar.sidebar_empty_btn_text_color;
-                            let border_color = self.styles.sidebar.sidebar_empty_btn_border_color;
+                            let raw_border_color =
+                                self.styles.sidebar.sidebar_empty_btn_border_color;
+                            let is_light = self.styles.editor.editor_bg.l >= 0.5;
+                            let border_color = if is_light {
+                                raw_border_color
+                            } else {
+                                crate::theme::with_alpha(
+                                    raw_border_color,
+                                    raw_border_color.a * 0.65,
+                                )
+                            };
+                            let empty_btn_radius_px = match self.styles.ui.spec.appearance.corners {
+                                crate::style::UiCorners::Square => 0.0,
+                                crate::style::UiCorners::Half => 7.0,
+                                crate::style::UiCorners::Full => 999.0,
+                            };
+                            let empty_btn_highlight_radius =
+                                match self.styles.ui.spec.appearance.corners {
+                                    crate::style::UiCorners::Square => 0.0,
+                                    crate::style::UiCorners::Half => 7.0,
+                                    crate::style::UiCorners::Full => 14.0,
+                                };
+                            let empty_btn_shadow = vec![gpui::BoxShadow {
+                                color: crate::theme::ui_shadow_color(if is_light {
+                                    0.05
+                                } else {
+                                    0.11
+                                }),
+                                offset: gpui::point(px(0.0), px(0.5 * self.ui_scale)),
+                                blur_radius: px(if is_light { 1.5 } else { 2.0 } * self.ui_scale),
+                                spread_radius: px(0.0),
+                            }];
+                            let empty_btn_highlight = crate::theme::with_alpha(
+                                gpui::white(),
+                                if is_light { 0.50 } else { 0.045 },
+                            );
+                            let empty_btn_frame = |id: &'static str, selector: &'static str| {
+                                div()
+                                    .id(id)
+                                    .debug_selector(move || selector.into())
+                                    .relative()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(self.scaled(6.0)))
+                                    .px(px(self.scaled(14.0)))
+                                    .py(px(self.scaled(6.0)))
+                                    .border(px(self.ui_border_width(1.0)))
+                                    .border_color(border_color)
+                                    .rounded(px(self.scaled(empty_btn_radius_px)))
+                                    .shadow(empty_btn_shadow.clone())
+                                    .text_size(px(self.scaled(self.styles.ui_font_size_px)))
+                                    .text_color(btn_color)
+                                    .cursor(CursorStyle::Arrow)
+                                    .hover(move |s| s.bg(bg_hover))
+                                    .child(crate::ui::chrome::specular_top_highlight(
+                                        empty_btn_highlight,
+                                        empty_btn_highlight_radius,
+                                        self.ui_scale,
+                                    ))
+                            };
                             let file_drop_bg = self.styles.self_drawn.colors.drop_overlay;
+                            let editor_surface = self.styles.editor_surface();
                             this.child(
                                 div()
                                     .id("empty-workspace-content")
                                     .debug_selector(|| "empty-workspace-content".into())
+                                    .relative()
                                     .flex_1()
                                     .min_h(px(0.0))
                                     .overflow_hidden()
@@ -1555,6 +1620,22 @@ impl Render for EditorView {
                                     .flex_col()
                                     .items_center()
                                     .justify_center()
+                                    .bg(editor_surface.background)
+                                    .when(editor_surface.is_rounded(), |surface| {
+                                        let inset_bottom = if self.status_bar_visible() {
+                                            editor_surface.inset_bottom_px
+                                        } else {
+                                            editor_surface.inset_x_px
+                                        };
+                                        surface
+                                            .mt(px(self.tab_bar_height()))
+                                            .mx(px(self.scaled(editor_surface.inset_x_px)))
+                                            .mb(px(self.scaled(inset_bottom)))
+                                            .rounded(px(self.scaled(editor_surface.radius_px)))
+                                            .border(px(editor_surface.border_width_px))
+                                            .border_color(editor_surface.border_color)
+                                            .shadow(editor_surface.shadow_layers(self.ui_scale))
+                                    })
                                     .drag_over::<ExternalPaths>(move |style, _, _, _| {
                                         style.bg(file_drop_bg)
                                     })
@@ -1570,133 +1651,97 @@ impl Render for EditorView {
                                             .flex_wrap()
                                             .items_center()
                                             .justify_center()
-                                            .gap(px(self.scaled(12.0)))
+                                            .gap(px(self.scaled(10.0)))
                                             .child(
-                                                div()
-                                                    .id("empty-workspace-new-file-btn")
-                                                    .debug_selector(|| {
-                                                        "empty-workspace-new-file-btn".into()
-                                                    })
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(px(self.scaled(8.0)))
-                                                    .px(px(20.0))
-                                                    .py(px(8.0))
-                                                    .border(px(self.ui_border_width(1.5)))
-                                                    .border_color(border_color)
-                                                    .rounded_full()
-                                                    .text_size(px(self.scaled(
-                                                        self.styles
-                                                            .sidebar
-                                                            .sidebar_empty_btn_font_size_px,
-                                                    )))
-                                                    .text_color(btn_color)
-                                                    .cursor(CursorStyle::Arrow)
-                                                    .hover(move |s| s.bg(bg_hover))
-                                                    .child(
-                                                        svg()
-                                                            .path(MENU_NEW_FILE_SVG_PATH)
-                                                            .size(px(self.scaled(16.0)))
-                                                            .text_color(btn_color),
-                                                    )
-                                                    .child(self.t(crate::i18n::TextKey::NewFile))
-                                                    .on_mouse_down(
-                                                        MouseButton::Left,
-                                                        cx.listener(
-                                                            |this, _: &MouseDownEvent, _, cx| {
-                                                                this.create_scratch_tab(cx);
-                                                            },
-                                                        ),
+                                                empty_btn_frame(
+                                                    "empty-workspace-new-file-btn",
+                                                    "empty-workspace-new-file-btn",
+                                                )
+                                                .child(
+                                                    svg()
+                                                        .path(MENU_NEW_FILE_SVG_PATH)
+                                                        .size(px(self.scaled(14.0)))
+                                                        .text_color(btn_color),
+                                                )
+                                                .child(self.t(crate::i18n::TextKey::NewFile))
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(
+                                                        |this, _: &MouseDownEvent, _, cx| {
+                                                            this.create_scratch_tab(cx);
+                                                        },
                                                     ),
+                                                ),
                                             )
                                             .child(
-                                                div()
-                                                    .id("empty-workspace-open-folder-btn")
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(px(self.scaled(8.0)))
-                                                    .debug_selector(|| {
-                                                        "empty-workspace-open-folder-btn".into()
-                                                    })
-                                                    .px(px(20.0))
-                                                    .py(px(8.0))
-                                                    .border(px(self.ui_border_width(1.5)))
-                                                    .border_color(border_color)
-                                                    .rounded_full()
-                                                    .text_size(px(self.scaled(
-                                                        self.styles
-                                                            .sidebar
-                                                            .sidebar_empty_btn_font_size_px,
-                                                    )))
-                                                    .text_color(btn_color)
-                                                    .cursor(CursorStyle::Arrow)
-                                                    .hover(move |s| s.bg(bg_hover))
-                                                    .child(
-                                                        svg()
-                                                            .path(MENU_NEW_FOLDER_SVG_PATH)
-                                                            .size(px(self.scaled(16.0)))
-                                                            .text_color(btn_color),
-                                                    )
-                                                    .child(self.t(crate::i18n::TextKey::OpenFolder))
-                                                    .on_mouse_down(
-                                                        MouseButton::Left,
-                                                        cx.listener(
-                                                            |this, event: &MouseDownEvent, window, cx| {
-                                                                window.prevent_default();
-                                                                cx.stop_propagation();
-                                                                this.open_add_workspace_menu(
-                                                                    event.position,
-                                                                    cx,
-                                                                );
-                                                            },
-                                                        ),
-                                                    )
+                                                empty_btn_frame(
+                                                    "empty-workspace-open-folder-btn",
+                                                    "empty-workspace-open-folder-btn",
+                                                )
+                                                .child(
+                                                    svg()
+                                                        .path(MENU_NEW_FOLDER_SVG_PATH)
+                                                        .size(px(self.scaled(14.0)))
+                                                        .text_color(btn_color),
+                                                )
+                                                .child(self.t(crate::i18n::TextKey::OpenFolder))
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(
+                                                        |this, event: &MouseDownEvent, window, cx| {
+                                                            window.prevent_default();
+                                                            cx.stop_propagation();
+                                                            this.open_add_workspace_menu(
+                                                                event.position,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    ),
+                                                ),
                                             )
                                             .child(
-                                                        div()
-                                                        .id("empty-workspace-help-btn")
-                                                        .debug_selector(|| {
-                                                            "empty-workspace-help-btn".into()
-                                                        })
-                                                        .flex()
-                                                        .items_center()
-                                                        .gap(px(self.scaled(8.0)))
-                                                        .px(px(20.0))
-                                                        .py(px(8.0))
-                                                        .border(px(self.ui_border_width(1.5)))
-                                                        .border_color(border_color)
-                                                        .rounded_full()
-                                                        .text_size(px(self.scaled(
-                                                            self.styles
-                                                                .sidebar
-                                                                .sidebar_empty_btn_font_size_px,
-                                                        )))
-                                                        .text_color(btn_color)
-                                                        .cursor(CursorStyle::Arrow)
-                                                        .hover(move |s| s.bg(bg_hover))
-                                                        .child(
-                                                            svg()
-                                                                .path(DOC_SVG_PATH)
-                                                                .size(px(self.scaled(16.0)))
-                                                                .text_color(btn_color),
-                                                        )
-                                                        .child(self.t(crate::i18n::TextKey::HelpManual))
-                                                        .on_mouse_down(
-                                                            MouseButton::Left,
-                                                            cx.listener(
-                                                                |this, _: &MouseDownEvent, _, cx| {
-                                                                    this.open_welcome_tab(cx);
-                                                                },
-                                                            ),
-                                                        ),
+                                                empty_btn_frame(
+                                                    "empty-workspace-help-btn",
+                                                    "empty-workspace-help-btn",
+                                                )
+                                                .child(
+                                                    svg()
+                                                        .path(DOC_SVG_PATH)
+                                                        .size(px(self.scaled(14.0)))
+                                                        .text_color(btn_color),
+                                                )
+                                                .child(self.t(crate::i18n::TextKey::HelpManual))
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(
+                                                        |this, _: &MouseDownEvent, _, cx| {
+                                                            this.open_welcome_tab(cx);
+                                                        },
                                                     ),
+                                                ),
+                                            ),
+                                    )
+                                            .when(
+                                                editor_surface.is_rounded()
+                                                    && editor_surface.specular_highlight.a > 0.0,
+                                                |surface| {
+                                                    surface.child(
+                                                        crate::ui::chrome::specular_top_highlight(
+                                                            editor_surface.specular_highlight,
+                                                            editor_surface.radius_px,
+                                                            self.ui_scale,
+                                                        ),
+                                                    )
+                                                },
                                             ),
                                     )
                         })
                         .when(!show_empty_workspace, |this| {
                             this.child(self.render_workspace_content_column(window, cx))
                         })
-                        .child(self.render_status_bar(cx)),
+                        .when(self.status_bar_visible(), |this| {
+                            this.child(self.render_status_bar(cx))
+                        }),
                 )
                 .when(self.should_render_right_panels(), |this| {
                     this.child(self.render_right_panels(cx))

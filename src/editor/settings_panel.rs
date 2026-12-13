@@ -218,6 +218,11 @@ impl EditorView {
             .overflow_y_scroll()
             .track_scroll(&self.settings_scroll_handle)
             .bg(bg)
+            .when(self.styles.editor_surface().is_rounded(), |this| {
+                let es = self.styles.editor_surface();
+                let inner_radius = (self.scaled(es.radius_px) - es.border_width_px).max(0.0);
+                this.rounded(px(inner_radius))
+            })
             .text_size(px(self.scaled(self.styles.ui_font_size_px)))
             .text_color(sps.settings_primary_text_color)
             .child(
