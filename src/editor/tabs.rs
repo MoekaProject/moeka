@@ -1939,343 +1939,354 @@ impl EditorView {
             .iter()
             .find(|candidate| candidate.kind == TabKind::Settings)
             .map(|candidate| candidate.id.clone());
-        div()
-            .id(SharedString::from(format!("tab-{}", tab.id)))
-            .debug_selector(|| format!("document-tab-{}", tab.id))
-            .group("tab-item")
-            .relative()
-            .h(px(self.tab_bar_height()))
-            .min_w(px(self.scaled(ts.tab_item_min_width_px)))
-            .max_w(px(self.scaled(ts.tab_item_max_width_px)))
-            .flex_none()
-            .flex()
-            .items_center()
-            // Dim the source tab while dragging
-            .when(is_being_dragged, |this: gpui::Stateful<gpui::Div>| {
-                this.opacity(source_opacity)
-            })
-            // Drop indicator: show a single insertion line on the side where the tab will land.
-            .drag_over::<DraggedTab>({
-                let drop_tab_id = drop_tab_id.clone();
-                move |style, dragged, _, _| {
-                    if dragged.source_pane_id != pane_id {
-                        // Cross-pane: the dragged tab is inserted before this tab.
-                        return style
-                            .border_l(px(drop_indicator_width))
-                            .border_r(px(0.0))
-                            .border_color(drop_indicator_color);
-                    }
-                    let drop_target = if tab_index <= dragged.source_index {
-                        TabDropTarget::Before(drop_tab_id.as_str())
-                    } else {
-                        TabDropTarget::After(drop_tab_id.as_str())
-                    };
-                    if !Self::tab_drop_changes_order_for(
-                        &current_tab_ids,
-                        settings_tab_id.as_deref(),
-                        &dragged.tab_id,
-                        drop_target,
-                    ) {
-                        return style;
-                    }
-                    if matches!(drop_target, TabDropTarget::Before(_)) {
-                        style
-                            .border_l(px(drop_indicator_width))
-                            .border_r(px(0.0))
-                            .border_color(drop_indicator_color)
-                    } else {
-                        style
-                            .border_l(px(0.0))
-                            .border_r(px(drop_indicator_width))
-                            .border_color(drop_indicator_color)
-                    }
+        let keyboard_tab_id = tab.id.clone();
+        crate::ui::interaction::focusable_control(
+            div().id(SharedString::from(format!("tab-{}", tab.id))),
+            true,
+            self.styles.ui.control.ring.shadows(self.ui_scale),
+        )
+        .debug_selector(|| format!("document-tab-{}", tab.id))
+        .on_click(
+            cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                if matches!(event, gpui::ClickEvent::Keyboard(_)) {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    this.switch_to_tab(&keyboard_tab_id, cx);
                 }
-            })
-            // Handle drop: reorder on the indicated side of the hovered tab.
-            .on_drop(cx.listener(move |this, dragged: &DraggedTab, _, cx| {
-                this.tab_drag_split_target = None;
-                if dragged.source_pane_id != pane_id
-                    || this.pane_id_for_tab(&dragged.tab_id) != Some(pane_id)
-                {
-                    // Cross-pane drop: move the tab into this pane before the
-                    // hovered tab.
-                    let insert_index = this.with_pane(pane_id, |this| {
+            }),
+        )
+        .group("tab-item")
+        .relative()
+        .h(px(self.tab_bar_height()))
+        .min_w(px(self.scaled(ts.tab_item_min_width_px)))
+        .max_w(px(self.scaled(ts.tab_item_max_width_px)))
+        .flex_none()
+        .flex()
+        .items_center()
+        // Dim the source tab while dragging
+        .when(is_being_dragged, |this: gpui::Stateful<gpui::Div>| {
+            this.opacity(source_opacity)
+        })
+        // Drop indicator: show a single insertion line on the side where the tab will land.
+        .drag_over::<DraggedTab>({
+            let drop_tab_id = drop_tab_id.clone();
+            move |style, dragged, _, _| {
+                if dragged.source_pane_id != pane_id {
+                    // Cross-pane: the dragged tab is inserted before this tab.
+                    return style
+                        .border_l(px(drop_indicator_width))
+                        .border_r(px(0.0))
+                        .border_color(drop_indicator_color);
+                }
+                let drop_target = if tab_index <= dragged.source_index {
+                    TabDropTarget::Before(drop_tab_id.as_str())
+                } else {
+                    TabDropTarget::After(drop_tab_id.as_str())
+                };
+                if !Self::tab_drop_changes_order_for(
+                    &current_tab_ids,
+                    settings_tab_id.as_deref(),
+                    &dragged.tab_id,
+                    drop_target,
+                ) {
+                    return style;
+                }
+                if matches!(drop_target, TabDropTarget::Before(_)) {
+                    style
+                        .border_l(px(drop_indicator_width))
+                        .border_r(px(0.0))
+                        .border_color(drop_indicator_color)
+                } else {
+                    style
+                        .border_l(px(0.0))
+                        .border_r(px(drop_indicator_width))
+                        .border_color(drop_indicator_color)
+                }
+            }
+        })
+        // Handle drop: reorder on the indicated side of the hovered tab.
+        .on_drop(cx.listener(move |this, dragged: &DraggedTab, _, cx| {
+            this.tab_drag_split_target = None;
+            if dragged.source_pane_id != pane_id
+                || this.pane_id_for_tab(&dragged.tab_id) != Some(pane_id)
+            {
+                // Cross-pane drop: move the tab into this pane before the
+                // hovered tab.
+                let insert_index = this.with_pane(pane_id, |this| {
+                    this.tabs
+                        .iter()
+                        .position(|candidate| candidate.id == drop_tab_id)
+                });
+                this.move_tab_to_pane(&dragged.tab_id, pane_id, insert_index, cx);
+                this.tab_drag_candidate_id = None;
+                this.tab_dragging_id = None;
+                return;
+            }
+            let dragged_tab_id = dragged.tab_id.clone();
+            let drop_tab_id = drop_tab_id.clone();
+            this.with_pane(pane_id, move |this| {
+                let place_after = this
+                    .tabs
+                    .iter()
+                    .position(|candidate| candidate.id == dragged_tab_id)
+                    .zip(
                         this.tabs
                             .iter()
-                            .position(|candidate| candidate.id == drop_tab_id)
-                    });
-                    this.move_tab_to_pane(&dragged.tab_id, pane_id, insert_index, cx);
+                            .position(|candidate| candidate.id == drop_tab_id),
+                    )
+                    .is_some_and(|(from_idx, to_idx)| from_idx < to_idx);
+                let current_tab_ids: Vec<String> = this
+                    .tabs
+                    .iter()
+                    .map(|candidate| candidate.id.clone())
+                    .collect();
+                let settings_tab_id = this
+                    .tabs
+                    .iter()
+                    .find(|candidate| candidate.kind == TabKind::Settings)
+                    .map(|candidate| candidate.id.clone());
+                let drop_target = if place_after {
+                    TabDropTarget::After(drop_tab_id.as_str())
+                } else {
+                    TabDropTarget::Before(drop_tab_id.as_str())
+                };
+                if !Self::tab_drop_changes_order_for(
+                    &current_tab_ids,
+                    settings_tab_id.as_deref(),
+                    &dragged_tab_id,
+                    drop_target,
+                ) {
                     this.tab_drag_candidate_id = None;
                     this.tab_dragging_id = None;
                     return;
                 }
-                let dragged_tab_id = dragged.tab_id.clone();
-                let drop_tab_id = drop_tab_id.clone();
-                this.with_pane(pane_id, move |this| {
-                    let place_after = this
-                        .tabs
-                        .iter()
-                        .position(|candidate| candidate.id == dragged_tab_id)
-                        .zip(
-                            this.tabs
-                                .iter()
-                                .position(|candidate| candidate.id == drop_tab_id),
-                        )
-                        .is_some_and(|(from_idx, to_idx)| from_idx < to_idx);
-                    let current_tab_ids: Vec<String> = this
-                        .tabs
-                        .iter()
-                        .map(|candidate| candidate.id.clone())
-                        .collect();
-                    let settings_tab_id = this
-                        .tabs
-                        .iter()
-                        .find(|candidate| candidate.kind == TabKind::Settings)
-                        .map(|candidate| candidate.id.clone());
-                    let drop_target = if place_after {
-                        TabDropTarget::After(drop_tab_id.as_str())
-                    } else {
-                        TabDropTarget::Before(drop_tab_id.as_str())
-                    };
-                    if !Self::tab_drop_changes_order_for(
-                        &current_tab_ids,
-                        settings_tab_id.as_deref(),
-                        &dragged_tab_id,
-                        drop_target,
-                    ) {
-                        this.tab_drag_candidate_id = None;
-                        this.tab_dragging_id = None;
-                        return;
-                    }
-                    if place_after {
-                        this.reorder_tab_after(&dragged_tab_id, &drop_tab_id, cx);
-                    } else {
-                        this.reorder_tab_before(&dragged_tab_id, &drop_tab_id, cx);
-                    }
-                    this.tab_drag_candidate_id = None;
-                    this.tab_dragging_id = None;
-                });
-            }))
-            .child(
-                crate::ui::chrome::tab_surface(
-                    tab_surface_style,
-                    self.ui_scale,
-                    tab_surface_height,
-                    is_active,
-                )
-                .w_full()
-                .when(true, |this| {
-                    this.when(tab_kind == TabKind::Editor, |this| {
-                        this.child(self.render_tab_file_indicator(tab, is_active))
-                    })
-                    .when_some(tab_kind.terminal_agent(), |this, agent_cli| {
-                        this.child(
-                            crate::ui::decoration::icon(
-                                crate::style::IconStyle::new(
-                                    f32::from(px(self.scaled(ts.tab_item_icon_size_px))),
-                                    ts.tab_item_icon_color,
-                                ),
-                                agent_cli.icon_path(),
-                            )
-                            .opacity(if is_active {
-                                ts.tab_item_icon_active_opacity
-                            } else {
-                                ts.tab_item_icon_inactive_opacity
-                            }),
-                        )
-                    })
-                    .when(
-                        tab_kind.terminal_agent().is_some() && tab.remote.is_some(),
-                        |this| {
-                            this.child(
-                                crate::ui::typography::badge(
-                                    self.styles.sidebar_kind_badge(false),
-                                    self.ui_scale,
-                                )
-                                .flex_none()
-                                .debug_selector(|| "remote-terminal-badge".into())
-                                .child("REMOTE"),
-                            )
-                        },
-                    )
-                    .when(tab_kind == TabKind::Settings, |this| {
-                        this.child(
-                            crate::ui::decoration::icon(
-                                crate::style::IconStyle::new(
-                                    f32::from(px(self.scaled(ts.tab_item_icon_size_px))),
-                                    ts.tab_item_icon_color,
-                                ),
-                                "assets/icons/appearance/setting.svg",
-                            )
-                            .opacity(if is_active {
-                                ts.tab_item_icon_active_opacity
-                            } else {
-                                ts.tab_item_icon_inactive_opacity
-                            }),
-                        )
-                    })
-                    .child(self.render_tab_title_label(tab, is_active, is_preview, is_deleted, cx))
-                    .child(tooltip::with_tooltip(
-                        crate::ui::button::button(
-                            SharedString::from(format!("close-{}", tab.id)),
-                            self.styles.tab_close(is_active, is_dirty),
-                            Default::default(),
-                            self.ui_scale,
-                        )
-                        .w(px(self.scaled(ts.tab_item_close_size_px)))
-                        .when(is_dirty, |this| {
-                            this.child(crate::ui::decoration::swatch(
-                                self.styles.tab_dirty_dot(),
-                                self.ui_scale,
-                            ))
-                        })
-                        .when(!is_dirty, |this| {
-                            this.group_hover("tab-item", |style| {
-                                style.opacity(ts.tab_item_close_active_opacity)
-                            })
-                            .child("✕")
-                        })
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.request_close_tab(&close_id, cx);
-                            }),
-                        ),
-                        cx.entity().clone(),
-                        self.t(crate::i18n::TextKey::Close),
-                        Some(crate::editor::shortcut::hint("secondary-w")),
-                    ))
+                if place_after {
+                    this.reorder_tab_after(&dragged_tab_id, &drop_tab_id, cx);
+                } else {
+                    this.reorder_tab_before(&dragged_tab_id, &drop_tab_id, cx);
+                }
+                this.tab_drag_candidate_id = None;
+                this.tab_dragging_id = None;
+            });
+        }))
+        .child(
+            crate::ui::chrome::tab_surface(
+                tab_surface_style,
+                self.ui_scale,
+                tab_surface_height,
+                is_active,
+            )
+            .w_full()
+            .when(true, |this| {
+                this.when(tab_kind == TabKind::Editor, |this| {
+                    this.child(self.render_tab_file_indicator(tab, is_active))
                 })
-                .when(!is_active && !tab_surface_style.floating, |this| {
+                .when_some(tab_kind.terminal_agent(), |this, agent_cli| {
                     this.child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .right_0()
-                            .bottom_0()
-                            .h(px(ts.tab_bar_border_width_px))
-                            .bg(ts.tab_bar_border_color),
+                        crate::ui::decoration::icon(
+                            crate::style::IconStyle::new(
+                                f32::from(px(self.scaled(ts.tab_item_icon_size_px))),
+                                ts.tab_item_icon_color,
+                            ),
+                            agent_cli.icon_path(),
+                        )
+                        .opacity(if is_active {
+                            ts.tab_item_icon_active_opacity
+                        } else {
+                            ts.tab_item_icon_inactive_opacity
+                        }),
                     )
-                }),
-            )
-            // Drag initiation: create ghost element
-            .on_drag(
-                DraggedTab {
-                    tab_id: drag_tab_id.clone(),
-                    title: drag_title,
-                    source_index: tab_index,
-                    source_pane_id: pane_id,
-                },
-                {
-                    let ghost_style = self.styles.drag_preview(true, self.ui_scale);
-                    move |dragged, offset, _window, cx| {
-                        cx.new(|_cx| DraggedTabView {
-                            title: dragged.title.clone(),
-                            style: ghost_style.clone(),
-                            cursor_offset: offset,
+                })
+                .when(
+                    tab_kind.terminal_agent().is_some() && tab.remote.is_some(),
+                    |this| {
+                        this.child(
+                            crate::ui::typography::badge(
+                                self.styles.sidebar_kind_badge(false),
+                                self.ui_scale,
+                            )
+                            .flex_none()
+                            .debug_selector(|| "remote-terminal-badge".into())
+                            .child("REMOTE"),
+                        )
+                    },
+                )
+                .when(tab_kind == TabKind::Settings, |this| {
+                    this.child(
+                        crate::ui::decoration::icon(
+                            crate::style::IconStyle::new(
+                                f32::from(px(self.scaled(ts.tab_item_icon_size_px))),
+                                ts.tab_item_icon_color,
+                            ),
+                            "assets/icons/appearance/setting.svg",
+                        )
+                        .opacity(if is_active {
+                            ts.tab_item_icon_active_opacity
+                        } else {
+                            ts.tab_item_icon_inactive_opacity
+                        }),
+                    )
+                })
+                .child(self.render_tab_title_label(tab, is_active, is_preview, is_deleted, cx))
+                .child(tooltip::with_tooltip(
+                    crate::ui::button::button(
+                        SharedString::from(format!("close-{}", tab.id)),
+                        self.styles.tab_close(is_active, is_dirty),
+                        Default::default(),
+                        self.ui_scale,
+                    )
+                    .w(px(self.scaled(ts.tab_item_close_size_px)))
+                    .when(is_dirty, |this| {
+                        this.child(crate::ui::decoration::swatch(
+                            self.styles.tab_dirty_dot(),
+                            self.ui_scale,
+                        ))
+                    })
+                    .when(!is_dirty, |this| {
+                        this.group_hover("tab-item", |style| {
+                            style.opacity(ts.tab_item_close_active_opacity)
                         })
-                    }
-                },
-            )
-            .on_drag_move(cx.listener(
-                move |this, event: &DragMoveEvent<DraggedTab>, window, cx| {
-                    // Every tab's on_drag_move fires for every DraggedTab drag
-                    // in the window (no hover/ownership check in gpui), and the
-                    // first tab in paint order would otherwise hijack the drag
-                    // and stop propagation. Only the drag's source tab handles
-                    // it.
-                    if event.drag(cx).tab_id != drag_tab_id {
-                        return;
-                    }
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    this.tab_drag_candidate_id = Some(drag_tab_id.clone());
+                        .child("✕")
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.request_close_tab(&close_id, cx);
+                        }),
+                    ),
+                    cx.entity().clone(),
+                    self.t(crate::i18n::TextKey::Close),
+                    Some(crate::editor::shortcut::hint("secondary-w")),
+                ))
+            })
+            .when(!is_active && !tab_surface_style.floating, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .h(px(ts.tab_bar_border_width_px))
+                        .bg(ts.tab_bar_border_color),
+                )
+            }),
+        )
+        // Drag initiation: create ghost element
+        .on_drag(
+            DraggedTab {
+                tab_id: drag_tab_id.clone(),
+                title: drag_title,
+                source_index: tab_index,
+                source_pane_id: pane_id,
+            },
+            {
+                let ghost_style = self.styles.drag_preview(true, self.ui_scale);
+                move |dragged, offset, _window, cx| {
+                    cx.new(|_cx| DraggedTabView {
+                        title: dragged.title.clone(),
+                        style: ghost_style.clone(),
+                        cursor_offset: offset,
+                    })
+                }
+            },
+        )
+        .on_drag_move(
+            cx.listener(move |this, event: &DragMoveEvent<DraggedTab>, window, cx| {
+                // Every tab's on_drag_move fires for every DraggedTab drag
+                // in the window (no hover/ownership check in gpui), and the
+                // first tab in paint order would otherwise hijack the drag
+                // and stop propagation. Only the drag's source tab handles
+                // it.
+                if event.drag(cx).tab_id != drag_tab_id {
+                    return;
+                }
+                window.prevent_default();
+                cx.stop_propagation();
+                this.tab_drag_candidate_id = Some(drag_tab_id.clone());
+                let moved_enough = this
+                    .tab_drag_press_position
+                    .map(|origin| {
+                        let dx = f32::from(event.event.position.x) - f32::from(origin.x);
+                        let dy = f32::from(event.event.position.y) - f32::from(origin.y);
+                        (dx * dx + dy * dy).sqrt() >= 4.0
+                    })
+                    .unwrap_or(true);
+                if moved_enough {
+                    this.tab_dragging_id = Some(drag_tab_id.clone());
+                }
+                // This handler is the only drag listener guaranteed to see
+                // every move (capture propagation stops here), so it also
+                // resolves the split-drop target for the pane under the
+                // cursor.
+                let new_target = if this.tab_dragging_id.is_some() {
+                    this.split_drop_target_at(event.event.position)
+                        .filter(|(pane, direction)| {
+                            // Merging into the tab's own pane is a no-op;
+                            // don't show the full-pane highlight for it.
+                            direction.is_some() || this.pane_id_for_tab(&drag_tab_id) != Some(*pane)
+                        })
+                } else {
+                    None
+                };
+                if this.tab_drag_split_target != new_target {
+                    this.tab_drag_split_target = new_target;
+                    cx.notify();
+                }
+            }),
+        )
+        .on_mouse_move(
+            cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
+                if event.dragging()
+                    && (this.tab_drag_candidate_id.as_deref() == Some(hover_tab_id.as_str())
+                        || this.tab_dragging_id.is_some())
+                {
                     let moved_enough = this
                         .tab_drag_press_position
                         .map(|origin| {
-                            let dx = f32::from(event.event.position.x) - f32::from(origin.x);
-                            let dy = f32::from(event.event.position.y) - f32::from(origin.y);
+                            let dx = f32::from(event.position.x) - f32::from(origin.x);
+                            let dy = f32::from(event.position.y) - f32::from(origin.y);
                             (dx * dx + dy * dy).sqrt() >= 4.0
                         })
                         .unwrap_or(true);
                     if moved_enough {
-                        this.tab_dragging_id = Some(drag_tab_id.clone());
+                        this.tab_dragging_id = Some(hover_tab_id.clone());
                     }
-                    // This handler is the only drag listener guaranteed to see
-                    // every move (capture propagation stops here), so it also
-                    // resolves the split-drop target for the pane under the
-                    // cursor.
-                    let new_target = if this.tab_dragging_id.is_some() {
-                        this.split_drop_target_at(event.event.position).filter(
-                            |(pane, direction)| {
-                                // Merging into the tab's own pane is a no-op;
-                                // don't show the full-pane highlight for it.
-                                direction.is_some()
-                                    || this.pane_id_for_tab(&drag_tab_id) != Some(*pane)
-                            },
-                        )
-                    } else {
-                        None
-                    };
-                    if this.tab_drag_split_target != new_target {
-                        this.tab_drag_split_target = new_target;
-                        cx.notify();
-                    }
-                },
-            ))
-            .on_mouse_move(
-                cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
-                    if event.dragging()
-                        && (this.tab_drag_candidate_id.as_deref() == Some(hover_tab_id.as_str())
-                            || this.tab_dragging_id.is_some())
-                    {
-                        let moved_enough = this
-                            .tab_drag_press_position
-                            .map(|origin| {
-                                let dx = f32::from(event.position.x) - f32::from(origin.x);
-                                let dy = f32::from(event.position.y) - f32::from(origin.y);
-                                (dx * dx + dy * dy).sqrt() >= 4.0
-                            })
-                            .unwrap_or(true);
-                        if moved_enough {
-                            this.tab_dragging_id = Some(hover_tab_id.clone());
-                        }
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    }
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                    window.prevent_default();
-                    this.tab_drag_candidate_id = Some(press_tab_id.clone());
-                    this.tab_drag_press_position = Some(event.position);
-                    this.switch_to_tab(&tab_id, cx);
-                    if event.click_count >= 2 {
-                        this.promote_tab_to_permanent(&tab_id, cx);
-                    }
-                    cx.stop_propagation();
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     window.prevent_default();
                     cx.stop_propagation();
-                    this.open_tab_context_menu(context_tab_id.clone(), event.position, cx);
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Middle,
-                cx.listener(move |this, _, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    this.request_close_tab(&middle_close_id, cx);
-                }),
-            )
-            .into_any_element()
+                }
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                window.prevent_default();
+                this.tab_drag_candidate_id = Some(press_tab_id.clone());
+                this.tab_drag_press_position = Some(event.position);
+                this.switch_to_tab(&tab_id, cx);
+                if event.click_count >= 2 {
+                    this.promote_tab_to_permanent(&tab_id, cx);
+                }
+                cx.stop_propagation();
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+                this.open_tab_context_menu(context_tab_id.clone(), event.position, cx);
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Middle,
+            cx.listener(move |this, _, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+                this.request_close_tab(&middle_close_id, cx);
+            }),
+        )
+        .into_any_element()
     }
 
     pub(super) fn render_tab_bar_action_button(
@@ -2300,35 +2311,41 @@ impl EditorView {
             style.hover = style.normal;
             style.pressed = style.normal;
         }
-        let button = crate::ui::button::button(id, style, Default::default(), self.ui_scale)
-            .debug_selector(move || id.to_string())
-            .w(px(self.styles.tab_action_width(
-                id,
-                self.tab_bar_height(),
-                self.ui_scale,
-            )))
-            .child(crate::ui::decoration::icon(
-                crate::style::IconStyle::new(f32::from(px(icon_size)), icon_color),
-                icon_path,
-            ))
-            .when(is_enabled, |this| {
-                this.on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        on_click(this, cx);
-                    }),
-                )
-            })
-            .when_some(on_right_click.filter(|_| is_enabled), |this, handler| {
-                this.on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        handler(this, cx);
-                    }),
-                )
-            });
+        let button = crate::ui::interaction::focusable_control(
+            crate::ui::button::button(id, style, Default::default(), self.ui_scale),
+            is_enabled,
+            style.ring.shadows(self.ui_scale),
+        )
+        .debug_selector(move || id.to_string())
+        .w(px(self.styles.tab_action_width(
+            id,
+            self.tab_bar_height(),
+            self.ui_scale,
+        )))
+        .child(crate::ui::decoration::icon(
+            crate::style::IconStyle::new(f32::from(px(icon_size)), icon_color),
+            icon_path,
+        ))
+        .when(is_enabled, |this| {
+            this.on_click(cx.listener(move |this, _, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+                on_click(this, cx);
+            }))
+        })
+        .when_some(on_right_click.filter(|_| is_enabled), |this, handler| {
+            this.on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    handler(this, cx);
+                }),
+            )
+        });
+        let button = div()
+            .flex_none()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(button);
         tooltip::with_tooltip(button, cx.entity().clone(), tooltip_title, shortcut)
     }
 
@@ -2516,43 +2533,55 @@ impl EditorView {
         let opacity = ts.tab_update_button_opacity;
         let hover_opacity = ts.tab_update_button_hover_opacity;
 
-        crate::ui::typography::label(
-            crate::style::TextStyle::new(
-                f32::from(px(self.scaled(ts.tab_update_button_font_size_px))),
-                text_color,
-            ),
-            1.0,
-        )
-        .id("tab-bar-update-ready")
-        .h(px(button_height))
-        .px(px(padding_x))
-        .flex_none()
-        .flex()
-        .items_center()
-        .gap(px(gap))
-        .rounded(px(self.scaled(ts.tab_update_button_radius_px)))
-        .opacity(opacity)
-        .cursor(CursorStyle::Arrow)
-        .hover(move |style| style.opacity(hover_opacity).text_color(hover_text_color))
-        .child(crate::ui::decoration::icon(
-            crate::style::IconStyle::new(f32::from(px(icon_size)), icon_color),
-            SITE_SVG_PATH,
-        ))
-        .child(
-            self.prepared_update()
-                .map(|update| {
-                    crate::i18n::update_available_label(self.ui_language, Some(&update.version))
-                })
-                .unwrap_or_else(|| crate::i18n::update_available_label(self.ui_language, None)),
-        )
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, _, _, cx| {
-                cx.stop_propagation();
-                this.show_prepared_update_dialog(cx);
-            }),
-        )
-        .into_any_element()
+        div()
+            .flex_none()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                crate::ui::interaction::focusable_control(
+                    crate::ui::typography::label(
+                        crate::style::TextStyle::new(
+                            f32::from(px(self.scaled(ts.tab_update_button_font_size_px))),
+                            text_color,
+                        ),
+                        1.0,
+                    )
+                    .id("tab-bar-update-ready"),
+                    true,
+                    self.styles.ui.control.ring.shadows(self.ui_scale),
+                )
+                .h(px(button_height))
+                .px(px(padding_x))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(gap))
+                .rounded(px(self.scaled(ts.tab_update_button_radius_px)))
+                .opacity(opacity)
+                .cursor(CursorStyle::Arrow)
+                .hover(move |style| style.opacity(hover_opacity).text_color(hover_text_color))
+                .child(crate::ui::decoration::icon(
+                    crate::style::IconStyle::new(f32::from(px(icon_size)), icon_color),
+                    SITE_SVG_PATH,
+                ))
+                .child(
+                    self.prepared_update()
+                        .map(|update| {
+                            crate::i18n::update_available_label(
+                                self.ui_language,
+                                Some(&update.version),
+                            )
+                        })
+                        .unwrap_or_else(|| {
+                            crate::i18n::update_available_label(self.ui_language, None)
+                        }),
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    this.show_prepared_update_dialog(cx);
+                })),
+            )
+            .into_any_element()
     }
 
     pub(crate) fn render_tab_bar_toggle_actions(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -2804,53 +2833,62 @@ impl EditorView {
             .into_any_element();
 
         let new_tab_button = tooltip::with_tooltip(
-            crate::ui::typography::label(
-                crate::style::TextStyle::new(
-                    f32::from(px(self.scaled(ts.tab_new_font_size_px))),
-                    ts.tab_new_text_color,
-                ),
-                1.0,
-            )
-            .h(px(pill_height))
-            .w(px(if floating_tabs {
-                pill_height
-            } else {
-                self.scaled(ts.tab_new_width_px)
-            }))
-            .flex_none()
-            .flex()
-            .justify_center()
-            .items_center()
-            .when(floating_tabs, |this| {
-                this.rounded(px(pill_radius))
-                    .hover(move |style| style.text_color(new_hover_color).bg(new_hover_bg))
-            })
-            .when(!floating_tabs, |this| {
-                this.border_r(px(ts.tab_item_border_width_px))
-                    .border_color(gpui::transparent_black())
-                    .hover(move |style| {
-                        style
-                            .text_color(new_hover_color)
-                            .bg(new_hover_bg)
-                            .border_color(ts.tab_item_border_color)
+            div()
+                .flex_none()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    crate::ui::interaction::focusable_control(
+                        crate::ui::typography::label(
+                            crate::style::TextStyle::new(
+                                f32::from(px(self.scaled(ts.tab_new_font_size_px))),
+                                ts.tab_new_text_color,
+                            ),
+                            1.0,
+                        )
+                        .id(SharedString::from(format!("tab-bar-new-tab-{pane_id}"))),
+                        true,
+                        self.styles.ui.control.ring.shadows(self.ui_scale),
+                    )
+                    .debug_selector(move || format!("tab-bar-new-tab-{pane_id}"))
+                    .h(px(pill_height))
+                    .w(px(if floating_tabs {
+                        pill_height
+                    } else {
+                        self.scaled(ts.tab_new_width_px)
+                    }))
+                    .flex_none()
+                    .flex()
+                    .justify_center()
+                    .items_center()
+                    .when(floating_tabs, |this| {
+                        this.rounded(px(pill_radius))
+                            .hover(move |style| style.text_color(new_hover_color).bg(new_hover_bg))
                     })
-            })
-            .child("+")
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.create_scratch_tab(cx);
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    this.open_terminal_tab_create_context_menu(event.position, cx);
-                }),
-            ),
+                    .when(!floating_tabs, |this| {
+                        this.border_r(px(ts.tab_item_border_width_px))
+                            .border_color(gpui::transparent_black())
+                            .hover(move |style| {
+                                style
+                                    .text_color(new_hover_color)
+                                    .bg(new_hover_bg)
+                                    .border_color(ts.tab_item_border_color)
+                            })
+                    })
+                    .child("+")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        this.create_scratch_tab(cx);
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            this.open_terminal_tab_create_context_menu(event.position, cx);
+                        }),
+                    ),
+                ),
             cx.entity().clone(),
             self.t(crate::i18n::TextKey::NewFile),
             Some(crate::editor::shortcut::hint("secondary-t")),

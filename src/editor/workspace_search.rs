@@ -2155,7 +2155,7 @@ impl EditorView {
                     None,
                     cx,
                     |this, event, _window, cx| {
-                        this.open_sidebar_sort_menu(event.position, cx);
+                        this.open_sidebar_sort_menu(event.position(), cx);
                     },
                 ))
             })
@@ -2166,7 +2166,13 @@ impl EditorView {
         let height = f32::from(self.workspace_search_scroll_handle.bounds().size.height);
         let offset = self.workspace_search_scroll_handle.offset();
         if height > 0.0 {
-            let maximum = (self.workspace_search_rendered_height() - height).max(0.0);
+            let estimated_max = (self.workspace_search_rendered_height()
+                + self.scaled(self.styles.sidebar.sidebar_bottom_spacer_height_px)
+                - height)
+                .max(0.0);
+            let actual_max =
+                f32::from(self.workspace_search_scroll_handle.max_offset().height).max(0.0);
+            let maximum = estimated_max.max(actual_max);
             if -f32::from(offset.y) > maximum {
                 self.workspace_search_scroll_handle
                     .set_offset(gpui::point(offset.x, px(-maximum)));
@@ -2611,7 +2617,14 @@ impl EditorView {
                                 this.maybe_extend_workspace_search_results(cx);
                             }))
                             .track_scroll(&self.workspace_search_scroll_handle)
-                            .children(result_children),
+                            .children(result_children)
+                            .child(
+                                div()
+                                    .h(px(self.scaled(
+                                        self.styles.sidebar.sidebar_bottom_spacer_height_px,
+                                    )))
+                                    .flex_shrink_0(),
+                            ),
                     )
                     .when_some(scrollbar, |this, scrollbar| this.child(scrollbar)),
             )

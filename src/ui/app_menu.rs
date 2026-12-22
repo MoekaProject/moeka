@@ -20,6 +20,7 @@ pub(crate) struct AppMenu {
     scroll: Vec<ScrollHandle>,
     map_action: fn(Box<dyn Action>) -> Box<dyn Action>,
     shortcuts: Vec<(Box<dyn Action>, String)>,
+    key_subscription: Option<gpui::Subscription>,
 }
 
 impl EventEmitter<MenuClosed> for AppMenu {}
@@ -43,6 +44,7 @@ impl AppMenu {
             scroll: Vec::new(),
             map_action,
             shortcuts: Vec::new(),
+            key_subscription: None,
         }
     }
 
@@ -71,6 +73,29 @@ impl AppMenu {
         self.menus = cx.get_menus().unwrap_or_default();
         if self.menus.is_empty() {
             return;
+        }
+        if self.key_subscription.is_none() {
+            let menu = cx.entity().downgrade();
+            self.key_subscription = Some(cx.intercept_keystrokes(move |event, window, cx| {
+                let Some(menu) = menu.upgrade() else {
+                    return;
+                };
+                if !menu.read(cx).is_open() || !menu.read(cx).focus.is_focused(window) {
+                    return;
+                }
+                menu.update(cx, |menu, cx| {
+                    let event = KeyDownEvent {
+                        keystroke: event.keystroke.clone(),
+                        is_held: false,
+                    };
+                    window.suppress_key_release(&event.keystroke);
+                    if !event.keystroke.modifiers.modified() {
+                        menu.on_key(&event, window, cx);
+                    }
+                    window.prevent_default();
+                    cx.stop_propagation();
+                });
+            }));
         }
         self.previous_focus = window.focused(cx).map(|focus| focus.downgrade());
         self.shortcuts.clear();
@@ -109,7 +134,7 @@ impl AppMenu {
                 collect(&menu.items, window, &focus, &mut self.shortcuts);
             }
         }
-        self.path = vec![0, 0];
+        self.open_menu(0, cx);
         self.scroll.clear();
         window.focus(&self.focus);
         cx.notify();
@@ -135,10 +160,43 @@ impl AppMenu {
         Some(items)
     }
 
+    fn selectable_indices(&self, depth: usize, cx: &mut Context<Self>) -> Vec<usize> {
+        self.items(depth)
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .filter_map(|(index, item)| match item {
+                OwnedMenuItem::Action { action, .. }
+                    if cx.menu_action_state(action.as_ref()).enabled =>
+                {
+                    Some(index)
+                }
+                OwnedMenuItem::Submenu(_) => Some(index),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn select_first(&mut self, depth: usize, cx: &mut Context<Self>) {
+        let index = self
+            .selectable_indices(depth, cx)
+            .first()
+            .copied()
+            .unwrap_or(usize::MAX);
+        self.select(depth, index, cx);
+    }
+
+    fn open_menu(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.path = vec![index];
+        self.select_first(0, cx);
+    }
+
     fn select(&mut self, depth: usize, index: usize, cx: &mut Context<Self>) {
         self.path.truncate(depth + 1);
         self.path.push(index);
-        if let Some(scroll) = self.scroll.get(depth) {
+        if index != usize::MAX
+            && let Some(scroll) = self.scroll.get(depth)
+        {
             scroll.scroll_to_item(index);
         }
         cx.notify();
@@ -161,8 +219,7 @@ impl AppMenu {
         match item {
             OwnedMenuItem::Submenu(_) => {
                 self.select(depth, index, cx);
-                self.path.push(0);
-                cx.notify();
+                self.select_first(depth + 1, cx);
             }
             OwnedMenuItem::Action { action, .. } => {
                 // Restore focus before validating or dispatching focus-sensitive actions.
@@ -198,48 +255,33 @@ impl AppMenu {
                     Some(OwnedMenuItem::Submenu(_))
                 ) {
                     self.activate(depth, index, window, cx);
-                } else {
-                    self.path = vec![(self.path[0] + 1) % self.menus.len(), 0];
-                    cx.notify();
+                } else if depth == 0 {
+                    self.open_menu((self.path[0] + 1) % self.menus.len(), cx);
                 }
             }
             "left" => {
                 if depth > 0 {
                     self.path.pop();
                 } else {
-                    self.path = vec![(self.path[0] + self.menus.len() - 1) % self.menus.len(), 0];
+                    self.open_menu((self.path[0] + self.menus.len() - 1) % self.menus.len(), cx);
                 }
                 cx.notify();
             }
             "up" | "down" | "home" | "end" => {
-                let Some(items) = self.items(depth) else {
-                    return;
+                let indices = self.selectable_indices(depth, cx);
+                let direction = match event.keystroke.key.as_str() {
+                    "home" => super::interaction::MenuMove::First,
+                    "end" => super::interaction::MenuMove::Last,
+                    "up" => super::interaction::MenuMove::Previous,
+                    _ => super::interaction::MenuMove::Next,
                 };
-                let indices = items
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, item)| {
-                        !matches!(
-                            item,
-                            OwnedMenuItem::Separator | OwnedMenuItem::SystemMenu(_)
-                        )
-                    })
-                    .map(|(i, _)| i)
-                    .collect::<Vec<_>>();
-                if indices.is_empty() {
-                    return;
+                if let Some(next) = super::interaction::menu_selection(
+                    &indices,
+                    (index != usize::MAX).then_some(index),
+                    direction,
+                ) {
+                    self.select(depth, next, cx);
                 }
-                let current = indices
-                    .iter()
-                    .position(|candidate| *candidate == index)
-                    .unwrap_or(0);
-                let next = match event.keystroke.key.as_str() {
-                    "home" => 0,
-                    "end" => indices.len() - 1,
-                    "up" => (current + indices.len() - 1) % indices.len(),
-                    _ => (current + 1) % indices.len(),
-                };
-                self.select(depth, indices[next], cx);
             }
             key if key.chars().count() == 1 => {
                 if let Some((index, _)) = self
@@ -248,8 +290,7 @@ impl AppMenu {
                     .enumerate()
                     .find(|(_, menu)| menu.name.to_lowercase().starts_with(&key.to_lowercase()))
                 {
-                    self.path = vec![index, 0];
-                    cx.notify();
+                    self.open_menu(index, cx);
                 }
             }
             _ => {}
@@ -345,10 +386,10 @@ impl Render for AppMenu {
                             )
                         })
                         .on_hover(cx.listener(move |this, hovered, _, cx| {
-                            if *hovered {
+                            if *hovered && state.enabled {
                                 this.select(depth, index, cx);
                                 if submenu {
-                                    this.path.push(0);
+                                    this.select_first(depth + 1, cx);
                                 }
                             }
                         }))
@@ -396,16 +437,14 @@ impl Render for AppMenu {
                     .child(menu.name.clone())
                     .on_hover(cx.listener(move |this, hovering, _, cx| {
                         if *hovering {
-                            this.path = vec![index, 0];
-                            cx.notify();
+                            this.open_menu(index, cx);
                         }
                     }))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            this.path = vec![index, 0];
-                            cx.notify();
+                            this.open_menu(index, cx);
                         }),
                     )
             }));
@@ -457,6 +496,126 @@ mod tests {
                 .track_focus(&self.focus)
                 .child(self.menu.clone())
         }
+    }
+
+    #[gpui::test]
+    fn application_menu_intercepts_bindings_before_outside_actions(cx: &mut TestAppContext) {
+        let runs = Rc::new(Cell::new(0));
+        let menu = cx.update(|cx| {
+            let runs = runs.clone();
+            cx.on_action(move |_: &crate::actions::PinTab, _| runs.set(runs.get() + 1));
+            cx.bind_keys([
+                gpui::KeyBinding::new("down", crate::actions::PinTab, None),
+                gpui::KeyBinding::new("secondary-p", crate::actions::PinTab, None),
+            ]);
+            cx.set_menus(vec![Menu {
+                name: "Menu".into(),
+                items: vec![MenuItem::action("Pin", crate::actions::PinTab)],
+            }]);
+            let theme = crate::theme::ThemeKind::PaperWhite.build();
+            let styles = crate::style::Styles::from_theme(&theme, &theme);
+            cx.new(|cx| {
+                AppMenu::new(
+                    styles.context_menu,
+                    1.0,
+                    styles.ui_font_family,
+                    |action| action,
+                    cx,
+                )
+            })
+        });
+        let (_, cx) = cx.add_window_view(|_, cx| Harness {
+            menu: menu.clone(),
+            focus: cx.focus_handle(),
+        });
+        cx.update(|window, cx| menu.update(cx, |menu, cx| menu.toggle(window, cx)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down secondary-p");
+        cx.run_until_parked();
+        assert_eq!(runs.get(), 0);
+        cx.update(|_, cx| assert!(menu.read(cx).is_open()));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(runs.get(), 1);
+        cx.update(|_, cx| assert!(!menu.read(cx).is_open()));
+    }
+
+    #[gpui::test]
+    fn menu_activation_does_not_activate_restored_button_on_key_release(cx: &mut TestAppContext) {
+        struct ButtonHarness {
+            menu: Entity<AppMenu>,
+            focus: FocusHandle,
+            clicks: Rc<Cell<usize>>,
+        }
+        impl Render for ButtonHarness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let clicks = self.clicks.clone();
+                div()
+                    .size_full()
+                    .child(
+                        div()
+                            .id("restore-button")
+                            .track_focus(&self.focus)
+                            .child("Button")
+                            .on_click(move |_, _, _| clicks.set(clicks.get() + 1)),
+                    )
+                    .child(self.menu.clone())
+            }
+        }
+        let clicks = Rc::new(Cell::new(0));
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            cx.set_menu_action_state_handler(|_, _| {
+                Some(AppMenuActionState {
+                    enabled: true,
+                    checked: None,
+                })
+            });
+            cx.set_menus(vec![Menu {
+                name: "Menu".into(),
+                items: vec![MenuItem::action("Pin", crate::actions::PinTab)],
+            }]);
+            let theme = crate::theme::ThemeKind::PaperWhite.build();
+            let styles = crate::style::Styles::from_theme(&theme, &theme);
+            ButtonHarness {
+                menu: cx.new(|cx| {
+                    AppMenu::new(
+                        styles.context_menu,
+                        1.0,
+                        styles.ui_font_family,
+                        |action| action,
+                        cx,
+                    )
+                }),
+                focus: cx.focus_handle(),
+                clicks: clicks.clone(),
+            }
+        });
+        cx.update(|window, cx| {
+            let root = root.read(cx);
+            window.focus(&root.focus);
+            root.menu
+                .clone()
+                .update(cx, |menu, cx| menu.toggle(window, cx));
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let root = root.read(cx);
+            assert!(!root.menu.read(cx).is_open());
+            assert!(root.focus.is_focused(window));
+        });
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: Keystroke::parse("enter").unwrap(),
+        });
+        cx.run_until_parked();
+        assert_eq!(clicks.get(), 0);
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: Keystroke::parse("enter").unwrap(),
+        });
+        cx.run_until_parked();
+        assert_eq!(clicks.get(), 1);
     }
 
     #[gpui::test]
@@ -557,6 +716,97 @@ mod tests {
                 assert!(!menu.is_open());
             });
             assert!(focus.is_focused(window));
+        });
+    }
+
+    #[gpui::test]
+    fn application_menu_skips_unavailable_items_and_navigates_submenus(cx: &mut TestAppContext) {
+        let menu = cx.update(|cx| {
+            cx.set_menu_action_state_handler(|action, _| {
+                Some(AppMenuActionState {
+                    enabled: !action.as_any().is::<crate::actions::CloseActiveTab>(),
+                    checked: None,
+                })
+            });
+            cx.set_menus(vec![
+                Menu {
+                    name: "First".into(),
+                    items: vec![
+                        MenuItem::separator(),
+                        MenuItem::action("Disabled", crate::actions::CloseActiveTab),
+                        MenuItem::submenu(Menu {
+                            name: "Submenu".into(),
+                            items: vec![
+                                MenuItem::separator(),
+                                MenuItem::action("Disabled", crate::actions::CloseActiveTab),
+                                MenuItem::action("Pin", crate::actions::PinTab),
+                            ],
+                        }),
+                        MenuItem::action("Pin", crate::actions::PinTab),
+                    ],
+                },
+                Menu {
+                    name: "Second".into(),
+                    items: vec![
+                        MenuItem::separator(),
+                        MenuItem::action("Pin", crate::actions::PinTab),
+                    ],
+                },
+                Menu {
+                    name: "Unavailable".into(),
+                    items: vec![MenuItem::action("Disabled", crate::actions::CloseActiveTab)],
+                },
+            ]);
+            let theme = crate::theme::ThemeKind::PaperWhite.build();
+            let styles = crate::style::Styles::from_theme(&theme, &theme);
+            cx.new(|cx| {
+                AppMenu::new(
+                    styles.context_menu.clone(),
+                    1.0,
+                    styles.ui_font_family,
+                    |action| action,
+                    cx,
+                )
+            })
+        });
+        let (_, cx) = cx.add_window_view(|_, cx| Harness {
+            menu: menu.clone(),
+            focus: cx.focus_handle(),
+        });
+        cx.update(|window, cx| {
+            menu.update(cx, |menu, cx| {
+                menu.toggle(window, cx);
+                assert_eq!(menu.path, [0, 2]);
+                let press = |menu: &mut AppMenu,
+                             key: &str,
+                             window: &mut Window,
+                             cx: &mut Context<AppMenu>| {
+                    menu.on_key(
+                        &KeyDownEvent {
+                            keystroke: Keystroke::parse(key).unwrap(),
+                            is_held: false,
+                        },
+                        window,
+                        cx,
+                    );
+                };
+                press(menu, "down", window, cx);
+                assert_eq!(menu.path, [0, 3]);
+                press(menu, "down", window, cx);
+                assert_eq!(menu.path, [0, 2]);
+                press(menu, "right", window, cx);
+                assert_eq!(menu.path, [0, 2, 2]);
+                press(menu, "right", window, cx);
+                assert_eq!(menu.path, [0, 2, 2]);
+                press(menu, "left", window, cx);
+                assert_eq!(menu.path, [0, 2]);
+                press(menu, "left", window, cx);
+                assert_eq!(menu.path, [2, usize::MAX]);
+                press(menu, "enter", window, cx);
+                assert!(menu.is_open());
+                press(menu, "left", window, cx);
+                assert_eq!(menu.path, [1, 1]);
+            });
         });
     }
 }

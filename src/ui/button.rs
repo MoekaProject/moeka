@@ -106,7 +106,7 @@ pub(crate) fn button(
     state: ControlState,
     scale: f32,
 ) -> Stateful<Div> {
-    let ring = style.ring.shadows(scale, state.invalid);
+    let ring = style.ring.shadows(scale);
     button_frame(style, state, scale)
         .id(id)
         .when(state.focus_visible, |this| this.shadow(ring.clone()))
@@ -114,6 +114,19 @@ pub(crate) fn button(
             !state.disabled && !state.loading && !state.read_only,
             |this| this.focus(move |s| s.shadow(ring)),
         )
+}
+
+pub(crate) fn focusable_button(
+    id: impl Into<ElementId>,
+    style: ControlStyle,
+    state: ControlState,
+    scale: f32,
+) -> Stateful<Div> {
+    super::interaction::focusable_control(
+        button(id, style, state, scale),
+        !state.disabled && !state.loading && !state.read_only,
+        style.ring.shadows(scale),
+    )
 }
 
 pub(crate) fn icon_button(
@@ -154,6 +167,20 @@ pub(crate) fn toggle_segment(
             .when(position.first, |this| this.rounded_t(px(radius)))
             .when(position.last, |this| this.rounded_b(px(radius))),
     }
+}
+
+pub(crate) fn focusable_toggle_segment(
+    id: impl Into<ElementId>,
+    style: ControlStyle,
+    state: ControlState,
+    position: GroupPosition,
+    scale: f32,
+) -> Stateful<Div> {
+    super::interaction::focusable_control(
+        toggle_segment(id, style, state, position, scale),
+        !state.disabled && !state.loading && !state.read_only,
+        style.ring.shadows(scale),
+    )
 }
 
 /// The icon slot shares its size with the control's resolved size/role.

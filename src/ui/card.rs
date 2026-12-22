@@ -37,5 +37,4 @@ pub(crate) fn input_frame(style: InputFrameStyle, scale: f32) -> Div {
         .border_color(style.border_color)
         .rounded(px(style.radius_px * scale))
         .bg(style.background)
-        .overflow_hidden()
 }

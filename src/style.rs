@@ -252,16 +252,12 @@ pub struct RingStyle {
     pub offset_color: Hsla,
 }
 impl RingStyle {
-    pub fn shadows(self, scale: f32, invalid: bool) -> Vec<gpui::BoxShadow> {
+    pub fn shadows(self, scale: f32) -> Vec<gpui::BoxShadow> {
         if self.width_px <= 0.0 {
             return Vec::new();
         }
         let mut layers = vec![gpui::BoxShadow {
-            color: if invalid {
-                self.invalid_color
-            } else {
-                self.color
-            },
+            color: self.color,
             offset: gpui::point(gpui::px(0.0), gpui::px(0.0)),
             blur_radius: gpui::px(0.0),
             spread_radius: gpui::px((self.width_px + self.offset_px) * scale),
@@ -549,8 +545,8 @@ impl Default for UiStyleSpec {
             border_width_px: 1.0,
             disabled_opacity: 0.4,
             loading_opacity: 0.6,
-            focus_ring_width_px: 0.0,
-            focus_ring_offset_px: 0.0,
+            focus_ring_width_px: 2.0,
+            focus_ring_offset_px: 1.0,
             menu_row_height_px: 24.0,
             menu_emphasis: MenuEmphasis::Subtle,
             menu_surface: MenuSurface::Default,
@@ -752,7 +748,10 @@ impl UiStyleSpec {
             disabled_opacity: self.disabled_opacity,
             loading_opacity: self.loading_opacity,
             ring: RingStyle {
-                color: self.colors.resolve(theme, C::Ring),
+                color: self
+                    .colors
+                    .get(C::Ring)
+                    .unwrap_or(crate::theme::UI_FOCUS_RING),
                 invalid_color: self.colors.resolve(theme, C::Destructive),
                 width_px: self.focus_ring_width_px,
                 offset_px: self.focus_ring_offset_px,
@@ -1507,7 +1506,6 @@ impl Styles {
                 styles.text_input_padding_right_px = 0.0;
                 styles.text_input_radius_px = 0.0;
                 styles.text_input_hover_bg = None;
-                styles.text_input_focus_ring.width_px = 0.0;
                 styles.text_input_placeholder_color = self.sidebar.sidebar_filter_muted_color;
                 styles.text_input_focus_placeholder_color =
                     Some(self.sidebar.sidebar_filter_muted_color);
@@ -1567,6 +1565,10 @@ impl Styles {
         };
         input.menu = self.context_menu.clone();
         input.menu_scale = scale;
+        input.text_input_focus_ring.width_px =
+            self.text_input.text_input_focus_ring.width_px * scale;
+        input.text_input_focus_ring.offset_px =
+            self.text_input.text_input_focus_ring.offset_px * scale;
         input.cursor = self.cursor.clone();
         input.cursor.cursor_width_px = scaled(self.cursor.cursor_width_px);
         input.cursor_fade = self.ui.spec.animations_enabled;
@@ -3208,7 +3210,7 @@ impl Styles {
                 utility_panel_border_width_px: 1.0,
                 utility_panel_border_color: utility_panel_theme.border_primary,
                 utility_panel_top_spacer_height_px: 14.0,
-                utility_panel_bottom_spacer_height_px: 14.0,
+                utility_panel_bottom_spacer_height_px: 30.0,
                 utility_panel_header_height_px: 15.0,
                 utility_panel_header_padding_x_px: 14.0,
                 utility_panel_header_font_size_px: ui_font_size_xs_px,
@@ -3615,13 +3617,7 @@ impl Styles {
                 notification_max_visible: 4,
             },
             text_input: TextInputStyles {
-                text_input_focus_ring: RingStyle {
-                    color: gpui::transparent_black(),
-                    invalid_color: gpui::transparent_black(),
-                    width_px: 0.0,
-                    offset_px: 0.0,
-                    offset_color: gpui::transparent_black(),
-                },
+                text_input_focus_ring: switch_ring,
                 text_input_height_px: 24.0,
                 text_input_padding_left_px: 6.0,
                 text_input_padding_right_px: 6.0,
@@ -6210,7 +6206,7 @@ impl Styles {
             self.search.search_bar_border_color, self.utility_panel.utility_panel_border_color, self.settings_panel.settings_contrast_border_color,
             self.settings_panel.settings_option_button_border_color, self.theme_debugger.border, self.theme_debugger.divider);
         apply!(Input => self.text_input.text_input_border_color, self.sidebar.sidebar_edit_input_border_color);
-        apply!(Ring => self.switch.ring.color, self.text_input.text_input_focus_border_color);
+        apply!(Ring => self.switch.ring.color, self.text_input.text_input_focus_ring.color, self.text_input.text_input_focus_border_color);
         apply!(Sidebar => self.sidebar.sidebar_bg, self.sidebar.sidebar_header_bg, self.sidebar.file_list_item_bg);
         apply!(SidebarForeground => self.sidebar.sidebar_item_text_color, self.sidebar.sidebar_header_text_color, self.sidebar.sidebar_item_icon_color, self.sidebar.file_list_item_title_color);
         apply!(SidebarPrimary => self.sidebar.sidebar_top_button_active_color);

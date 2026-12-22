@@ -6,17 +6,18 @@ use crate::{
     Context, Corners, CursorStyle, Decorations, DevicePixels, DispatchActionListener,
     DispatchNodeId, DispatchTree, DisplayId, Edges, Effect, Entity, EntityId, EventEmitter,
     FileDropEvent, FontId, Global, GlobalElementId, GlyphId, GpuSpecs, Hsla, InputHandler, IsZero,
-    KeyBinding, KeyContext, KeyDownEvent, KeyEvent, Keystroke, KeystrokeEvent, LayoutId,
+    KeyBinding, KeyContext, KeyDownEvent, KeyEvent, KeyUpEvent, Keystroke, KeystrokeEvent, LayoutId,
     LineLayoutIndex, Modifiers, ModifiersChangedEvent, MonochromeSprite, MouseButton, MouseEvent,
     MouseMoveEvent, MouseUpEvent, Path, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput,
     PlatformInputHandler, PlatformWindow, Point, PolychromeSprite, PromptButton, PromptLevel, Quad,
     Render, RenderGlyphParams, RenderImage, RenderImageParams, RenderSvgParams, Replay, ResizeEdge,
-    SMOOTH_SVG_SCALE_FACTOR, SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, Shadow,
-    SharedString, Size, StrikethroughStyle, Style, SubscriberSet, Subscription, SystemWindowTab,
-    SystemWindowTabController, TabStopMap, TaffyLayoutEngine, Task, TextStyle, TextStyleRefinement,
-    TransformationMatrix, Underline, UnderlineStyle, WindowAppearance, WindowBackgroundAppearance,
-    WindowBounds, WindowControls, WindowDecorations, WindowOptions, WindowParams, WindowTextSystem,
-    point, prelude::*, px, rems, size, transparent_black,
+    SMOOTH_SVG_SCALE_FACTOR, SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene,
+    ScrollHandle, Shadow, SharedString, Size, StrikethroughStyle, Style, SubscriberSet,
+    Subscription, SystemWindowTab, SystemWindowTabController, TabStopMap, TaffyLayoutEngine, Task,
+    TextStyle, TextStyleRefinement, TransformationMatrix, Underline, UnderlineStyle,
+    WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControls, WindowDecorations,
+    WindowOptions, WindowParams, WindowTextSystem, point, prelude::*, px, rems, size,
+    transparent_black,
 };
 use anyhow::{Context as _, Result, anyhow};
 use collections::{FxHashMap, FxHashSet};
@@ -869,8 +870,11 @@ pub struct Window {
     pub(crate) activation_observers: SubscriberSet<(), AnyObserver>,
     pub(crate) focus: Option<FocusId>,
     focus_enabled: bool,
+    focus_visible: bool,
+    tab_reveal_scroll_stack: Vec<ScrollHandle>,
     pending_input: Option<PendingInput>,
     pending_modifier: ModifierState,
+    suppressed_key_releases: FxHashSet<String>,
     pub(crate) pending_input_observers: SubscriberSet<(), AnyObserver>,
     prompt: Option<RenderablePromptHandle>,
     pub(crate) client_inset: Option<Pixels>,
@@ -1254,8 +1258,11 @@ impl Window {
             activation_observers: SubscriberSet::new(),
             focus: None,
             focus_enabled: true,
+            focus_visible: false,
+            tab_reveal_scroll_stack: Vec::new(),
             pending_input: None,
             pending_modifier: ModifierState::default(),
+            suppressed_key_releases: FxHashSet::default(),
             pending_input_observers: SubscriberSet::new(),
             prompt: None,
             client_inset: None,
@@ -1413,6 +1420,19 @@ impl Window {
         self.focus_enabled = false;
     }
 
+    /// Returns whether keyboard focus rings should be visible for the active focus.
+    pub fn focus_visible(&self) -> bool {
+        self.focus_visible
+    }
+
+    /// Sets whether keyboard focus rings should be visible for the active focus.
+    pub fn set_focus_visible(&mut self, visible: bool) {
+        if self.focus_visible != visible {
+            self.focus_visible = visible;
+            self.refresh();
+        }
+    }
+
     /// Move focus to next tab stop.
     pub fn focus_next(&mut self) {
         if !self.focus_enabled {
@@ -1420,7 +1440,7 @@ impl Window {
         }
 
         if let Some(handle) = self.rendered_frame.tab_stops.next(self.focus.as_ref()) {
-            self.focus(&handle)
+            self.focus_tab_stop(&handle);
         }
     }
 
@@ -1431,8 +1451,55 @@ impl Window {
         }
 
         if let Some(handle) = self.rendered_frame.tab_stops.prev(self.focus.as_ref()) {
-            self.focus(&handle)
+            self.focus_tab_stop(&handle);
         }
+    }
+
+    fn focus_tab_stop(&mut self, handle: &FocusHandle) {
+        self.set_focus_visible(true);
+        let mut moved = false;
+        if let Some((mut bounds, scrolls)) = self.rendered_frame.tab_stops.reveal_info(handle.id) {
+            // Multiple focus moves may occur before another frame updates the bounds.
+            let offsets: Vec<_> = scrolls
+                .iter()
+                .map(|(scroll, previous)| scroll.offset() - *previous)
+                .collect();
+            for offset in &offsets {
+                bounds.origin += *offset;
+            }
+            for (index, (scroll, _)) in scrolls.iter().enumerate().rev() {
+                let viewport_shift = offsets[..index]
+                    .iter()
+                    .copied()
+                    .fold(Point::default(), |sum, delta| sum + delta);
+                let delta = scroll.reveal_bounds(bounds, viewport_shift, px(3.0));
+                bounds.origin += delta;
+                moved |= delta != Point::default();
+            }
+        }
+        self.focus(handle);
+        if moved {
+            self.refresh();
+        }
+    }
+
+    pub(crate) fn with_tab_reveal_scroll<R>(
+        &mut self,
+        handle: Option<&ScrollHandle>,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        if let Some(handle) = handle {
+            self.tab_reveal_scroll_stack.push(handle.clone());
+        }
+        let result = f(self);
+        if handle.is_some() {
+            self.tab_reveal_scroll_stack.pop();
+        }
+        result
+    }
+
+    pub(crate) fn tab_reveal_scrolls(&self) -> &[ScrollHandle] {
+        &self.tab_reveal_scroll_stack
     }
 
     /// Accessor for the text system.
@@ -1679,7 +1746,11 @@ impl Window {
     /// layout, input geometry, image pixels, or canonical paint operations.
     pub fn start_color_transition(&mut self, duration: Duration, easing: fn(f32) -> f32) {
         self.color_transition = (!duration.is_zero() && self.is_window_active()).then(|| {
-            crate::scene_transition::SceneColorTransition::new(&self.rendered_frame.scene, duration, easing)
+            crate::scene_transition::SceneColorTransition::new(
+                &self.rendered_frame.scene,
+                duration,
+                easing,
+            )
         });
     }
 
@@ -1907,6 +1978,11 @@ impl Window {
         self.default_prevented
     }
 
+    /// Consume the release of a handled key even if its action transfers focus.
+    pub fn suppress_key_release(&mut self, keystroke: &Keystroke) {
+        self.suppressed_key_releases.insert(keystroke.key.clone());
+    }
+
     /// Determine whether the given action is available along the dispatch path to the currently focused element.
     pub fn is_action_available(&self, action: &dyn Action, cx: &mut App) -> bool {
         let node_id =
@@ -1963,7 +2039,10 @@ impl Window {
         self.text_system().finish_frame();
         self.next_frame.finish(&mut self.rendered_frame);
         let colors_running = self.is_window_active()
-            && self.color_transition.as_mut().is_some_and(|transition| transition.apply(&mut self.next_frame.scene));
+            && self
+                .color_transition
+                .as_mut()
+                .is_some_and(|transition| transition.apply(&mut self.next_frame.scene));
         if colors_running {
             self.on_next_frame(|window, _| window.invalidator.set_dirty(true));
         } else {
@@ -3629,6 +3708,7 @@ impl Window {
                 PlatformInput::MouseMove(mouse_move)
             }
             PlatformInput::MouseDown(mouse_down) => {
+                self.set_focus_visible(false);
                 self.mouse_position = mouse_down.position;
                 self.modifiers = mouse_down.modifiers;
                 PlatformInput::MouseDown(mouse_down)
@@ -3699,7 +3779,13 @@ impl Window {
                     PlatformInput::FileDrop(FileDropEvent::Exited)
                 }
             },
-            PlatformInput::KeyDown(_) | PlatformInput::KeyUp(_) => event,
+            PlatformInput::KeyDown(ref key_down) => {
+                if key_down.keystroke.key == "tab" {
+                    self.set_focus_visible(true);
+                }
+                event
+            }
+            PlatformInput::KeyUp(_) => event,
         };
 
         if let Some(any_mouse_event) = event.mouse_event() {
@@ -3768,6 +3854,18 @@ impl Window {
     }
 
     fn dispatch_key_event(&mut self, event: &dyn Any, cx: &mut App) {
+        if let Some(event) = event.downcast_ref::<KeyUpEvent>()
+            && self.suppressed_key_releases.remove(&event.keystroke.key)
+        {
+            self.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
+        if let Some(event) = event.downcast_ref::<KeyDownEvent>()
+            && !event.is_held
+        {
+            self.suppressed_key_releases.remove(&event.keystroke.key);
+        }
         if self.invalidator.is_dirty() {
             self.draw(cx).clear();
         }
@@ -3818,7 +3916,6 @@ impl Window {
         cx.propagate_event = true;
         self.dispatch_keystroke_interceptors(event, self.context_stack(), cx);
         if !cx.propagate_event {
-            self.finish_dispatch_key_event(event, dispatch_path, self.context_stack(), cx);
             return;
         }
 

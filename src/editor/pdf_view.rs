@@ -2402,14 +2402,22 @@ mod tests {
             let (content, menu) = self.0.update(cx, |editor, cx| {
                 editor.last_window_width = f32::from(window.viewport_size().width);
                 editor.last_window_height = f32::from(window.viewport_size().height);
+                if editor.context_menu_takes_focus() {
+                    editor.context_menu_focus.enter(&[0], 0, window, cx);
+                }
                 (
                     editor.render_workspace_content_column(window, cx),
-                    editor.render_context_menu(cx),
+                    editor.render_context_menu(window, cx),
                 )
             });
             div()
                 .key_context("MarkdownEditor")
                 .track_focus(&self.0.read(cx).focus_handle)
+                .capture_key_down(cx.listener(|this, event, window, cx| {
+                    this.0.update(cx, |editor, cx| {
+                        editor.on_pdf_menu_key_down(event, window, cx)
+                    });
+                }))
                 .on_action(
                     cx.listener(|this, action: &crate::actions::Up, window, cx| {
                         this.0
@@ -3063,6 +3071,55 @@ mod tests {
             assert!(editor.pdf_menu_view(id, 1, cx).is_none());
             assert!(editor.pdf_menu_view("closed-pdf", 0, cx).is_none());
             assert!(!editor.tabs[0].is_dirty);
+        });
+    }
+
+    #[gpui::test]
+    fn pdf_context_menu_keyboard_skips_disabled_and_revalidates_selection(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let reader = reader(cx);
+        let editor = pdf_editor(&reader, cx);
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            Workspace(editor.clone(), cx.observe(&editor, |_, _, cx| cx.notify()))
+        });
+        let position =
+            cx.update(|_, cx| reader.read(cx).viewport.origin + point(px(200.0), px(60.0)));
+        cx.simulate_mouse_down(position, MouseButton::Right, gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("home enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert_eq!(
+                reader.read(cx).selected_text().as_deref(),
+                Some("a中b\nnext")
+            );
+            assert!(editor.read(cx).context_menu.is_none());
+        });
+
+        cx.simulate_mouse_down(position, MouseButton::Right, gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("home enter");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some("a中b\nnext")
+        );
+
+        cx.simulate_mouse_down(position, MouseButton::Right, gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("home");
+        reader.update(cx, |reader, cx| {
+            reader.selection = None;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.update(|_, cx| {
+            assert!(editor.read(cx).context_menu.is_some());
+            assert!(!editor.read(cx).notifications.is_empty());
         });
     }
 

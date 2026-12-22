@@ -2821,7 +2821,16 @@ impl EditorView {
                     .as_ref()
                     .map(|info| info.headings.clone())
                     .unwrap_or_default();
-                let mut panel = div().id("pdf-outline").size_full().overflow_y_scroll();
+                let bottom_spacer = self.scaled(
+                    self.styles
+                        .utility_panel
+                        .utility_panel_bottom_spacer_height_px,
+                );
+                let mut panel = div()
+                    .id("pdf-outline")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .pb(px(bottom_spacer));
                 if let Some(error) = view
                     .read(cx)
                     .info
@@ -3015,7 +3024,10 @@ impl EditorView {
                 let height = prefix_height
                     + layout_cache.offsets.last().copied().unwrap_or(0.0)
                     + bottom_spacer;
-                let maximum = (height - viewport_height).max(0.0);
+                let estimated_max = (height - viewport_height).max(0.0);
+                let actual_max =
+                    f32::from(self.outline_panel_scroll_handle.max_offset().height).max(0.0);
+                let maximum = estimated_max.max(actual_max);
                 let offset = self.outline_panel_scroll_handle.offset();
                 if -f32::from(offset.y) > maximum {
                     self.outline_panel_scroll_handle

@@ -640,6 +640,9 @@ impl EditorView {
                 div()
                     .id("editor-pane-content")
                     .debug_selector(move || format!("editor-content-{pane_id}"))
+                    .when(is_focused_pane && renders_document, |this| {
+                        this.track_focus(&self.focus_handle)
+                    })
                     .relative()
                     .flex_1()
                     .min_w(px(0.0))

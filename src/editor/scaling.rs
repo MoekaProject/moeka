@@ -675,12 +675,7 @@ impl EditorView {
         self.window_is_fullscreen = fullscreen;
         #[cfg(target_os = "macos")]
         {
-            let radius = if fullscreen {
-                0.0
-            } else {
-                crate::WINDOW_CONTENT_CORNER_RADIUS
-            };
-            apply_macos_content_corner_radius(window, radius);
+            apply_macos_content_corner_radius(window, fullscreen);
             // Leaving fullscreen restores AppKit's own button frames.
             self.traffic_light_ui_scale = None;
         }
@@ -2574,7 +2569,7 @@ fn apply_macos_traffic_light_position(
 /// Fullscreen windows fill the display, so the rounded content corners that
 /// match the macOS window chrome have to be squared off.
 #[cfg(target_os = "macos")]
-pub(crate) fn apply_macos_content_corner_radius(window: &mut Window, radius: f64) {
+pub(crate) fn apply_macos_content_corner_radius(window: &mut Window, fullscreen: bool) {
     use objc::{msg_send, sel, sel_impl};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -2588,21 +2583,71 @@ pub(crate) fn apply_macos_content_corner_radius(window: &mut Window, radius: f64
     unsafe {
         let ns_view = appkit_handle.ns_view.as_ptr() as *mut objc::runtime::Object;
         let ns_window: *mut objc::runtime::Object = msg_send![ns_view, window];
-        if ns_window.is_null() {
-            return;
-        }
-        let content_view: *mut objc::runtime::Object = msg_send![ns_window, contentView];
-        if content_view.is_null() {
-            return;
-        }
-        let () = msg_send![content_view, setWantsLayer: true];
-        let layer: *mut objc::runtime::Object = msg_send![content_view, layer];
-        if layer.is_null() {
-            return;
-        }
-        let () = msg_send![layer, setCornerRadius: radius];
-        let () = msg_send![layer, setMasksToBounds: true];
+        apply_macos_content_corner_radius_for_window(ns_window, fullscreen);
     }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) unsafe fn apply_macos_content_corner_radius_for_window(
+    ns_window: *mut objc::runtime::Object,
+    fullscreen: bool,
+) {
+    use objc::{class, msg_send, sel, sel_impl};
+
+    if ns_window.is_null() {
+        return;
+    }
+    let content_view: *mut objc::runtime::Object = msg_send![ns_window, contentView];
+    if content_view.is_null() {
+        return;
+    }
+    let () = msg_send![content_view, setWantsLayer: true];
+    let layer: *mut objc::runtime::Object = msg_send![content_view, layer];
+    if layer.is_null() {
+        return;
+    }
+    let radius = if fullscreen {
+        0.0
+    } else {
+        unsafe { macos_theme_frame_corner_radius(content_view) }
+            .unwrap_or(crate::WINDOW_CONTENT_CORNER_RADIUS)
+    };
+    let () = msg_send![layer, setCornerRadius: radius];
+    let supports_corner_curve: bool = msg_send![layer, respondsToSelector: sel!(setCornerCurve:)];
+    if supports_corner_curve {
+        let curve: *mut objc::runtime::Object = msg_send![
+            class!(NSString),
+            stringWithUTF8String: c"continuous".as_ptr()
+        ];
+        let () = msg_send![layer, setCornerCurve: curve];
+    }
+    let () = msg_send![layer, setMasksToBounds: true];
+}
+
+#[cfg(target_os = "macos")]
+unsafe fn macos_theme_frame_corner_radius(content_view: *mut objc::runtime::Object) -> Option<f64> {
+    use objc::{msg_send, sel, sel_impl};
+
+    let superview: *mut objc::runtime::Object = msg_send![content_view, superview];
+    if superview.is_null() {
+        return None;
+    }
+    let responds_to_corner_radius: bool =
+        msg_send![superview, respondsToSelector: sel!(_cornerRadius)];
+    if responds_to_corner_radius {
+        let radius: f64 = msg_send![superview, _cornerRadius];
+        if radius.is_finite() && radius > 0.0 {
+            return Some(radius);
+        }
+    }
+    let superview_layer: *mut objc::runtime::Object = msg_send![superview, layer];
+    if !superview_layer.is_null() {
+        let radius: f64 = msg_send![superview_layer, cornerRadius];
+        if radius.is_finite() && radius > 0.0 {
+            return Some(radius);
+        }
+    }
+    None
 }
 
 #[cfg(test)]

@@ -6,6 +6,7 @@ use gpui::{Div, Stateful, div, prelude::*, px};
 pub(crate) fn input_shell(
     styles: &TextInputStyles,
     focused: bool,
+    focus_visible: bool,
     total_height: f32,
 ) -> Stateful<Div> {
     let background = if focused {
@@ -28,8 +29,8 @@ pub(crate) fn input_shell(
         .bg(background)
         .when_some(hover, |this, color| this.hover(move |s| s.bg(color)))
         .rounded(px(styles.text_input_radius_px))
-        .when(focused, |this| {
-            this.shadow(styles.text_input_focus_ring.shadows(1.0, false))
+        .when(focused && focus_visible, |this| {
+            this.shadow(styles.text_input_focus_ring.shadows(1.0))
         })
         .flex()
         .items_center()

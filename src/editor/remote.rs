@@ -2096,11 +2096,7 @@ impl EditorView {
             self.pending_close_tab_ids.clear();
             self.restore_tab_after_close(cx);
         }
-        if self
-            .remote_input
-            .as_ref()
-            .is_some_and(|input| input.ssh_picker.is_some())
-        {
+        if self.remote_input.is_some() {
             self.pending_command_focus_restore = true;
         }
         self.remote_input_generation = self.remote_input_generation.wrapping_add(1);
@@ -2464,6 +2460,29 @@ impl EditorView {
         })
         .detach();
         cx.notify();
+    }
+
+    fn submit_remote_input_from_button(
+        &mut self,
+        event: &gpui::ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(event, gpui::ClickEvent::Mouse(_))
+            && let Some(input) = &self.remote_input
+        {
+            window.focus(&input.editor.focus_handle(cx));
+        }
+        self.submit_remote_input(cx);
+        if self.remote_input_button_focus[1].is_focused(window)
+            && let Some(input) = &self.remote_input
+            && input
+                .ssh_picker
+                .as_ref()
+                .is_some_and(|picker| picker.connecting)
+        {
+            window.focus(&input.editor.focus_handle(cx));
+        }
     }
 
     fn submit_remote_input(&mut self, cx: &mut Context<Self>) {
@@ -5755,6 +5774,79 @@ impl EditorView {
         .detach();
     }
 
+    fn handle_remote_input_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(input) = self.remote_input.as_ref() else {
+            return;
+        };
+        let input_focus = input.editor.focus_handle(cx);
+        if event.keystroke.key == "escape"
+            && event.keystroke.modifiers == gpui::Modifiers::none()
+            && !input_focus.is_focused(window)
+        {
+            self.cancel_remote_input(cx);
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
+        if event.keystroke.key != "tab" {
+            return;
+        }
+        let forward = match event.keystroke.modifiers {
+            modifiers if modifiers == gpui::Modifiers::none() => true,
+            gpui::Modifiers {
+                shift: true,
+                control: false,
+                alt: false,
+                platform: false,
+                function: false,
+            } => false,
+            _ => return,
+        };
+        if input_focus.is_focused(window) {
+            let editor = input.editor.read(cx);
+            if editor.marked_range.is_some() || (forward && editor.completion_suffix().is_some()) {
+                return;
+            }
+        }
+        let mut handles = Vec::with_capacity(3);
+        if input.ssh_picker.as_ref().is_some_and(|picker| {
+            picker.destination.is_some() && matches!(input.mode, RemoteInputMode::Connect)
+        }) {
+            handles.push(&self.remote_input_button_focus[0]);
+        }
+        handles.push(&input_focus);
+        if input.ssh_picker.is_none() {
+            handles.push(&self.remote_input_button_focus[0]);
+        }
+        if input
+            .ssh_picker
+            .as_ref()
+            .is_none_or(|picker| picker.destination.is_some() && !picker.connecting)
+        {
+            handles.push(&self.remote_input_button_focus[1]);
+        }
+        if !handles.iter().any(|handle| handle.is_focused(window)) {
+            if self
+                .remote_input_button_focus
+                .iter()
+                .any(|handle| handle.is_focused(window))
+            {
+                window.focus(&input_focus);
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+            return;
+        }
+        crate::ui::interaction::navigate_focus(&handles, forward, window);
+        window.prevent_default();
+        cx.stop_propagation();
+    }
+
     fn render_ssh_host_picker(
         &self,
         input: &RemoteInput,
@@ -5824,6 +5916,7 @@ impl EditorView {
             .occlude()
             .absolute()
             .inset_0()
+            .capture_key_down(cx.listener(Self::handle_remote_input_key))
             .child(
                 div()
                     .absolute()
@@ -5870,12 +5963,16 @@ impl EditorView {
                                     && matches!(input.mode, RemoteInputMode::Connect),
                                 |this| {
                                     this.child(super::tooltip::with_tooltip(
-                                        crate::ui::button::icon_button(
+                                        crate::ui::button::focusable_button(
                                             "ssh-host-back",
                                             self.styles.workspace_toggle(),
                                             Default::default(),
                                             self.ui_scale,
                                         )
+                                        .w(px(self.styles.workspace_toggle().height_px
+                                            * self.ui_scale))
+                                        .px(px(0.0))
+                                        .track_focus(&self.remote_input_button_focus[0])
                                         .debug_selector(|| "ssh-host-back".into())
                                         .child(
                                             gpui::svg()
@@ -5891,8 +5988,7 @@ impl EditorView {
                                                 )
                                                 .debug_selector(|| "ssh-host-back-icon".into()),
                                         )
-                                        .on_mouse_down(
-                                            MouseButton::Left,
+                                        .on_click(
                                             cx.listener(|this, _, window, cx| {
                                                 this.back_to_ssh_hosts(window, cx);
                                             }),
@@ -5918,7 +6014,7 @@ impl EditorView {
                                     }
                                 };
                                 this.child(super::tooltip::with_tooltip(
-                                    crate::ui::button::icon_button(
+                                    crate::ui::button::focusable_button(
                                         "ssh-directory-add",
                                         self.styles.workspace_toggle(),
                                         crate::style::ControlState {
@@ -5927,6 +6023,9 @@ impl EditorView {
                                         },
                                         self.ui_scale,
                                     )
+                                    .w(px(self.styles.workspace_toggle().height_px * self.ui_scale))
+                                    .px(px(0.0))
+                                    .track_focus(&self.remote_input_button_focus[1])
                                     .debug_selector(|| "ssh-directory-add".into())
                                     .child(
                                         gpui::svg()
@@ -5939,12 +6038,7 @@ impl EditorView {
                                             )
                                             .debug_selector(|| "ssh-directory-add-icon".into()),
                                     )
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.submit_remote_input(cx);
-                                        }),
-                                    ),
+                                    .on_click(cx.listener(Self::submit_remote_input_from_button)),
                                     cx.entity(),
                                     label,
                                     None::<SharedString>,
@@ -6052,6 +6146,7 @@ impl EditorView {
             .justify_center()
             .bg(ds.dialog_backdrop_color)
             .occlude()
+            .capture_key_down(cx.listener(Self::handle_remote_input_key))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|_, _, _, cx| cx.stop_propagation()),
@@ -6091,7 +6186,7 @@ impl EditorView {
                             .justify_end()
                             .gap(px(self.scaled(ds.dialog_btn_gap_px)))
                             .child(
-                                crate::ui::button::button(
+                                crate::ui::button::focusable_button(
                                     "remote-cancel",
                                     self.styles.dialog_button(
                                         ds.dialog_btn_secondary_bg,
@@ -6101,14 +6196,14 @@ impl EditorView {
                                     Default::default(),
                                     self.ui_scale,
                                 )
+                                .track_focus(&self.remote_input_button_focus[0])
                                 .child(crate::i18n::remote_text(self.ui_language, "cancel"))
-                                .on_mouse_down(
-                                    MouseButton::Left,
+                                .on_click(
                                     cx.listener(|this, _, _, cx| this.cancel_remote_input(cx)),
                                 ),
                             )
                             .child(
-                                crate::ui::button::button(
+                                crate::ui::button::focusable_button(
                                     "remote-submit",
                                     self.styles.dialog_button(
                                         ds.dialog_btn_primary_bg,
@@ -6118,13 +6213,9 @@ impl EditorView {
                                     Default::default(),
                                     self.ui_scale,
                                 )
+                                .track_focus(&self.remote_input_button_focus[1])
                                 .child(crate::i18n::remote_text(self.ui_language, "continue"))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, _window, cx| {
-                                        this.submit_remote_input(cx);
-                                    }),
-                                ),
+                                .on_click(cx.listener(Self::submit_remote_input_from_button)),
                             ),
                     ),
             )
@@ -7568,7 +7659,7 @@ impl EditorView {
                 crate::i18n::sidebar_action_label(self.ui_language, "sort"),
                 None,
                 cx,
-                |this, event, _, cx| this.open_sidebar_sort_menu(event.position, cx),
+                |this, event, _, cx| this.open_sidebar_sort_menu(event.position(), cx),
             ))
             .child(self.render_sidebar_header_action_button(
                 "remote-sidebar-create",
@@ -7577,7 +7668,7 @@ impl EditorView {
                 None,
                 cx,
                 move |this, event, _, cx| {
-                    this.open_remote_create_menu(root.clone(), event.position, cx);
+                    this.open_remote_create_menu(root.clone(), event.position(), cx);
                 },
             ))
             .into_any_element()
@@ -7858,6 +7949,78 @@ mod tests {
 
     #[cfg(feature = "gpui-test-support")]
     #[gpui::test]
+    fn remote_input_dialog_traps_tab_and_closes_from_button(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext;
+        struct Host(gpui::Entity<EditorView>, gpui::Subscription);
+        impl gpui::Render for Host {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let _ = &self.1;
+                self.0.update(cx, |editor, cx| {
+                    div().size_full().child(editor.render_remote_input(cx))
+                })
+            }
+        }
+        let editor = cx
+            .update(|cx| cx.new(|cx| EditorView::new_with_mode(cx, true, false, Some(""), false)));
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            Host(editor.clone(), cx.observe(&editor, |_, _, cx| cx.notify()))
+        });
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.open_remote_input(
+                    RemoteInputMode::Open(editor.remote_generation, editor.current_pane_id()),
+                    "a".to_string(),
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let input = editor
+                .read(cx)
+                .remote_input
+                .as_ref()
+                .unwrap()
+                .editor
+                .clone();
+            input.update(cx, |input, _| input.marked_range = Some(0..1));
+        });
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| {
+            let input = &editor.read(cx).remote_input.as_ref().unwrap().editor;
+            assert!(input.focus_handle(cx).is_focused(window));
+        });
+        cx.update(|_, cx| {
+            let input = editor
+                .read(cx)
+                .remote_input
+                .as_ref()
+                .unwrap()
+                .editor
+                .clone();
+            input.update(cx, |input, _| input.marked_range = None);
+        });
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| {
+            assert!(editor.read(cx).remote_input_button_focus[0].is_focused(window));
+        });
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| {
+            assert!(editor.read(cx).remote_input_button_focus[1].is_focused(window));
+        });
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| {
+            let input = editor.read(cx).remote_input.as_ref().unwrap();
+            assert!(input.editor.focus_handle(cx).is_focused(window));
+        });
+        cx.simulate_keystrokes("shift-tab escape");
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(editor.read(cx).remote_input.is_none()));
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
     fn ssh_picker_keyboard_selects_host_then_directory_and_escape_cancels(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -7995,6 +8158,61 @@ mod tests {
             );
         });
         cx.run_until_parked();
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(editor.read(cx).remote_input_button_focus[1].is_focused(window));
+        });
+        cx.simulate_keystrokes("shift-tab shift-tab");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(editor.read(cx).remote_input_button_focus[0].is_focused(window));
+        });
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let input = editor.read(cx).remote_input.as_ref().unwrap();
+            assert!(input.editor.focus_handle(cx).is_focused(window));
+        });
+        cx.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                editor
+                    .remote_input
+                    .as_mut()
+                    .unwrap()
+                    .ssh_picker
+                    .as_mut()
+                    .unwrap()
+                    .connecting = true;
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(editor.read(cx).remote_input_button_focus[0].is_focused(window));
+        });
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let input = editor.read(cx).remote_input.as_ref().unwrap();
+            assert!(input.editor.focus_handle(cx).is_focused(window));
+        });
+        cx.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                editor
+                    .remote_input
+                    .as_mut()
+                    .unwrap()
+                    .ssh_picker
+                    .as_mut()
+                    .unwrap()
+                    .connecting = false;
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
         let add = cx
             .debug_bounds("ssh-directory-add")
             .expect("SSH directory add button");
@@ -8008,6 +8226,20 @@ mod tests {
                     .update(cx, |input, cx| input.set_text("relative", cx));
             });
         });
+        cx.simulate_keystrokes("tab enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            editor.update(cx, |editor, _| {
+                let input = editor.remote_input.as_mut().unwrap();
+                assert!(input.error.is_some());
+                input.error = None;
+            });
+        });
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked();
         cx.simulate_click(add.center(), Default::default());
         cx.update(|_, cx| {
             let input = editor.read(cx).remote_input.as_ref().unwrap();

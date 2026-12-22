@@ -4559,3 +4559,6 @@ impl UiColorOverrides {
 
 /// Picker handles use an invariant light edge against arbitrary sampled colors.
 pub const COLOR_PICKER_HANDLE: Hsla = hex_to_hsla("#FFFFFFFF");
+
+/// Default focus ring, independently overridable through the Ring UI color.
+pub const UI_FOCUS_RING: Hsla = hex_to_hsla("#1683FF");

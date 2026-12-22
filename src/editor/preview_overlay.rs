@@ -220,7 +220,7 @@ impl EditorView {
         {
             return;
         }
-        window.focus(&self.focus_handle);
+        window.focus(self.preview_overlay_focus.handle(0));
         let action = self
             .preview_overlay_action_areas
             .iter()
@@ -322,6 +322,7 @@ impl EditorView {
         let gesture_editor = editor.clone();
         div()
             .id("window-preview-overlay")
+            .track_focus(self.preview_overlay_focus.handle(0))
             .absolute()
             .top_0()
             .left_0()

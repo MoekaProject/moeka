@@ -164,7 +164,7 @@ impl Render for MotionOverlay {
             OverlayKind::QuickOpen => editor.render_quick_open_overlay(cx),
             OverlayKind::CommandPalette => editor.render_command_palette_overlay(cx),
             OverlayKind::LanguagePicker => editor.render_language_picker_overlay(cx),
-            OverlayKind::Dialog => editor.render_dialog(cx),
+            OverlayKind::Dialog => editor.render_dialog(window, cx),
             OverlayKind::RemoteInput => editor.render_remote_input(cx),
             OverlayKind::Notifications => editor.render_notifications(cx),
         });

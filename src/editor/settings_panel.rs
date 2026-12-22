@@ -4,8 +4,8 @@ use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
 use gpui::{
-    AnyElement, Context, EntityInputHandler, Focusable, MouseButton, ScrollHandle, SharedString,
-    Window, div, prelude::*, px, svg,
+    AnyElement, Context, EntityInputHandler, Focusable, ScrollHandle, SharedString, Window, div,
+    prelude::*, px, svg,
 };
 
 use crate::i18n::{
@@ -67,6 +67,10 @@ pub(crate) struct FontPickerState {
     pub selected_index: usize,
     pub render_limit: usize,
     pub scroll_handle: ScrollHandle,
+    previous_focus: Option<gpui::WeakFocusHandle>,
+    origin_window: gpui::AnyWindowHandle,
+    origin_pane: super::PaneId,
+    origin_tab: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -276,6 +280,7 @@ impl EditorView {
                                 settings_header_actions(
                                     self.scaled(sps.settings_header_actions_gap_px),
                                 )
+                                .track_scroll(&self.settings_header_scroll_handle)
                                 .when(crate::platform::capabilities::SELF_UPDATE, |this| {
                                     this.child(
                                         self.render_settings_update_button(button_max_width, cx),
@@ -321,7 +326,7 @@ impl EditorView {
             crate::i18n::check_updates_label(self.ui_language)
         };
 
-        let button = crate::ui::button::button(
+        let button = crate::ui::button::focusable_button(
             "settings-update-button",
             self.styles.settings_header_button(),
             crate::style::ControlState {
@@ -345,12 +350,9 @@ impl EditorView {
                 .whitespace_nowrap()
                 .child(label),
         )
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, _, _, cx| {
-                this.start_manual_update_check(cx);
-            }),
-        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.start_manual_update_check(cx);
+        }))
         .into_any_element();
         tooltip::with_tooltip(
             button,
@@ -363,7 +365,7 @@ impl EditorView {
     fn render_settings_config_button(&self, max_width: f32, cx: &mut Context<Self>) -> AnyElement {
         let sps = &self.styles.settings_panel;
 
-        let button = crate::ui::button::button(
+        let button = crate::ui::button::focusable_button(
             "settings-config-button",
             self.styles.settings_header_button(),
             crate::style::ControlState::default(),
@@ -384,12 +386,9 @@ impl EditorView {
                 .whitespace_nowrap()
                 .child(crate::i18n::config_file_label(self.ui_language)),
         )
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, _, _, cx| {
-                this.open_config_file_tab(cx);
-            }),
-        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.open_config_file_tab(cx);
+        }))
         .into_any_element();
         tooltip::with_tooltip(
             button,
@@ -402,12 +401,13 @@ impl EditorView {
     fn render_settings_help_button(&self, max_width: f32, cx: &mut Context<Self>) -> AnyElement {
         let sps = &self.styles.settings_panel;
 
-        let button = crate::ui::button::button(
+        let button = crate::ui::button::focusable_button(
             "settings-help-button",
             self.styles.settings_header_button(),
             crate::style::ControlState::default(),
             self.ui_scale,
         )
+        .debug_selector(|| "settings-help-button".into())
         .max_w(px(max_width))
         .child(crate::ui::button::icon(
             self.styles.settings_header_button(),
@@ -423,12 +423,9 @@ impl EditorView {
                 .whitespace_nowrap()
                 .child(self.t(TextKey::HelpManual)),
         )
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, _, _, cx| {
-                this.open_welcome_tab(cx);
-            }),
-        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.open_welcome_tab(cx);
+        }))
         .into_any_element();
         tooltip::with_tooltip(
             button,
@@ -458,7 +455,7 @@ impl EditorView {
         };
 
         let tooltip_label = label.clone();
-        let button = crate::ui::button::button(
+        let button = crate::ui::button::focusable_button(
             "settings-site-button",
             self.styles.settings_header_button(),
             crate::style::ControlState::default(),
@@ -480,16 +477,13 @@ impl EditorView {
                 .whitespace_nowrap()
                 .child(label),
         )
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, _, _, cx| {
-                if this.prepared_update().is_some() {
-                    this.show_prepared_update_dialog(cx);
-                } else if let Err(error) = crate::platform::shell::open_url("https://moeka.app/") {
-                    log_error!("failed to open official website: {error}");
-                }
-            }),
-        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            if this.prepared_update().is_some() {
+                this.show_prepared_update_dialog(cx);
+            } else if let Err(error) = crate::platform::shell::open_url("https://moeka.app/") {
+                log_error!("failed to open official website: {error}");
+            }
+        }))
         .into_any_element();
         tooltip::with_tooltip(
             button,
@@ -606,6 +600,7 @@ impl EditorView {
         let initial = self.app_settings.terminal_command_args.clone();
         let editor = cx.new(move |cx| {
             let mut input = crate::text_input::TextInput::new(styles, "copilot --help", cx);
+            input.enable_tab_navigation();
             input.set_text(&initial, cx);
             input
         });
@@ -692,6 +687,7 @@ impl EditorView {
             .flex_nowrap()
             .items_center()
             .overflow_x_scroll()
+            .track_scroll(&self.settings_variables_scroll_handle)
             .gap(px(
                 self.scaled(self.styles.ui.space(crate::style::SpaceStep::Two))
             ));
@@ -699,7 +695,7 @@ impl EditorView {
             ("${fileName}", "file_name_help"),
             ("${folderName}", "folder_name_help"),
         ] {
-            let button = crate::ui::button::button(
+            let button = crate::ui::button::focusable_button(
                 variable,
                 self.styles.settings_picker(),
                 Default::default(),
@@ -708,18 +704,15 @@ impl EditorView {
             .flex_none()
             .debug_selector(|| variable.to_string())
             .child(variable)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, window, cx| {
-                    if let Some(editor) = this.settings_attachment_folder_editor.clone() {
-                        editor.update(cx, |input, cx| {
-                            input.replace_text_in_range(None, variable, window, cx);
-                            window.focus(&input.focus_handle);
-                        });
-                    }
-                    cx.stop_propagation();
-                }),
-            );
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if let Some(editor) = this.settings_attachment_folder_editor.clone() {
+                    editor.update(cx, |input, cx| {
+                        input.replace_text_in_range(None, variable, window, cx);
+                        window.focus(&input.focus_handle);
+                    });
+                }
+                cx.stop_propagation();
+            }));
             variables = variables.child(tooltip::with_tooltip(
                 button,
                 cx.entity().clone(),
@@ -751,7 +744,7 @@ impl EditorView {
         } else {
             self.app_settings.attachment_external_folder.clone()
         };
-        let control = crate::ui::button::button(
+        let control = crate::ui::button::focusable_button(
             "settings-external-attachment-folder",
             self.styles.settings_folder_picker(),
             Default::default(),
@@ -767,10 +760,7 @@ impl EditorView {
                 .whitespace_nowrap()
                 .child(path),
         )
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, _, _, cx| this.pick_external_attachment_folder(cx)),
-        )
+        .on_click(cx.listener(|this, _, _, cx| this.pick_external_attachment_folder(cx)))
         .into_any_element();
         self.render_attachment_settings_row(
             attachment_settings_label(self.ui_language, "external_folder_path"),
@@ -891,6 +881,7 @@ impl EditorView {
         let editor = cx.new(move |cx| {
             let mut input =
                 crate::text_input::TextInput::new(styles, "attachments/${fileName}", cx);
+            input.enable_tab_navigation();
             input.set_text(&initial, cx);
             input
         });
@@ -1045,12 +1036,9 @@ impl EditorView {
                 .for_size(self.styles.ui.spec.application.switch_size),
         )
         .render()
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
-                this.apply_settings_option_action(action, cx);
-            }),
-        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.apply_settings_option_action(action, cx);
+        }))
         .into_any_element()
     }
 
@@ -1224,6 +1212,7 @@ impl EditorView {
         let styles = self.inline_stepper_input_styles();
         cx.new(move |cx| {
             let mut ti = crate::text_input::TextInput::new(styles, "", cx);
+            ti.enable_tab_navigation();
             ti.set_text(&initial_value, cx);
             ti
         })
@@ -1345,7 +1334,7 @@ impl EditorView {
                             MinimapPosition::Right => "minimap_right",
                             MinimapPosition::Off => "minimap_off",
                         };
-                        crate::ui::button::toggle_segment(
+                        crate::ui::button::focusable_toggle_segment(
                             ("settings-minimap", index),
                             style,
                             ControlState {
@@ -1360,15 +1349,12 @@ impl EditorView {
                             self.ui_scale,
                         )
                         .child(crate::i18n::settings_label(self.ui_language, key))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                this.apply_settings_option_action(
-                                    SettingsOptionAction::Minimap(position),
-                                    cx,
-                                );
-                            }),
-                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.apply_settings_option_action(
+                                SettingsOptionAction::Minimap(position),
+                                cx,
+                            );
+                        }))
                     }),
             )
             .into_any_element()
@@ -1388,7 +1374,7 @@ impl EditorView {
                             UiCorners::Half => "corners_half",
                             UiCorners::Full => "corners_full",
                         };
-                        crate::ui::button::toggle_segment(
+                        crate::ui::button::focusable_toggle_segment(
                             ("settings-ui-corners", index),
                             style,
                             ControlState {
@@ -1403,12 +1389,9 @@ impl EditorView {
                             self.ui_scale,
                         )
                         .child(crate::i18n::settings_label(self.ui_language, key))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                this.set_ui_appearance(corners, cx);
-                            }),
-                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_ui_appearance(corners, cx);
+                        }))
                     }),
             )
             .into_any_element()
@@ -1445,7 +1428,7 @@ impl EditorView {
             ),
         };
 
-        crate::ui::button::toggle_segment(
+        crate::ui::button::focusable_toggle_segment(
             id,
             style,
             crate::style::ControlState {
@@ -1465,12 +1448,9 @@ impl EditorView {
             text_secondary
         }))
         .child(label.to_string())
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, _, window, cx| {
-                this.select_theme_appearance(choice, window, cx);
-            }),
-        )
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.select_theme_appearance(choice, window, cx);
+        }))
         .into_any_element()
     }
 
@@ -1591,7 +1571,7 @@ impl EditorView {
                                 .map(|(index, mode)| {
                                     let is_active = *mode == editor_theme_mode;
                                     let mode = *mode;
-                                    crate::ui::button::toggle_segment(
+                                    crate::ui::button::focusable_toggle_segment(
                                         SharedString::from(format!(
                                             "editor-theme-mode-{}",
                                             mode.as_str()
@@ -1630,12 +1610,9 @@ impl EditorView {
                                             self.t(TextKey::ThemeModeMonochrome)
                                         }
                                     })
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, _, _, cx| {
-                                            this.set_editor_theme_mode(mode, cx);
-                                        }),
-                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.set_editor_theme_mode(mode, cx);
+                                    }))
                                     .into_any_element()
                                 }),
                         ),
@@ -1666,19 +1643,21 @@ impl EditorView {
     ) -> AnyElement {
         let preview = kind.build();
         let style = self.styles.theme_card(&preview, is_active);
-        crate::ui::card::theme_card(style, self.ui_scale)
-            .id(SharedString::from(format!("theme-{}", kind.label())))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| this.set_theme(kind, cx)),
-            )
-            .child(crate::ui::card::swatch_row(style, self.ui_scale))
-            .child(
-                crate::ui::typography::label(style.title, self.ui_scale)
-                    .w_full()
-                    .child(kind.label()),
-            )
-            .into_any_element()
+        let card = crate::ui::card::theme_card(style, self.ui_scale)
+            .id(SharedString::from(format!("theme-{}", kind.label())));
+        crate::ui::interaction::focusable_control(
+            card,
+            true,
+            self.styles.ui.control.ring.shadows(self.ui_scale),
+        )
+        .on_click(cx.listener(move |this, _, _, cx| this.set_theme(kind, cx)))
+        .child(crate::ui::card::swatch_row(style, self.ui_scale))
+        .child(
+            crate::ui::typography::label(style.title, self.ui_scale)
+                .w_full()
+                .child(kind.label()),
+        )
+        .into_any_element()
     }
 
     // ── Font section ────────────────────────────────────────────
@@ -1908,7 +1887,7 @@ impl EditorView {
                 }
             })
             .child(
-                crate::ui::button::button(
+                crate::ui::button::focusable_button(
                     SharedString::from(format!("font-picker-{:?}-{}", role as u8, option_index)),
                     self.styles.settings_picker(),
                     Default::default(),
@@ -1919,13 +1898,9 @@ impl EditorView {
                 .overflow_hidden()
                 .truncate()
                 .child(current_value)
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
-                        window.prevent_default();
-                        this.open_font_picker(role, option_index, window, cx);
-                    }),
-                ),
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_font_picker(role, option_index, window, cx);
+                })),
             )
             .into_any_element()
     }
@@ -2045,19 +2020,19 @@ impl EditorView {
         on_click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
     ) -> AnyElement {
         let style = self.styles.settings_stepper();
-        let button = crate::ui::button::icon_button(id, style, Default::default(), self.ui_scale)
-            .rounded(px(0.0))
-            .when(increase, |this| {
-                this.rounded_r(px(self.scaled(style.radius_px)))
-            })
-            .when(!increase, |this| {
-                this.rounded_l(px(self.scaled(style.radius_px)))
-            })
-            .child(symbol)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| on_click(this, cx)),
-            );
+        let button =
+            crate::ui::button::focusable_button(id, style, Default::default(), self.ui_scale)
+                .w(px(style.height_px * self.ui_scale))
+                .px(px(0.0))
+                .rounded(px(0.0))
+                .when(increase, |this| {
+                    this.rounded_r(px(self.scaled(style.radius_px)))
+                })
+                .when(!increase, |this| {
+                    this.rounded_l(px(self.scaled(style.radius_px)))
+                })
+                .child(symbol)
+                .on_click(cx.listener(move |this, _, _, cx| on_click(this, cx)));
         tooltip::with_tooltip(
             button,
             cx.entity().clone(),
@@ -2783,6 +2758,10 @@ impl EditorView {
             selected_index,
             render_limit,
             scroll_handle,
+            previous_focus: window.focused(cx).map(|handle| handle.downgrade()),
+            origin_window: window.window_handle(),
+            origin_pane: self.current_pane_id(),
+            origin_tab: self.active_tab_id.clone(),
         });
 
         // Create TextInput for search
@@ -2856,10 +2835,56 @@ impl EditorView {
     }
 
     pub(crate) fn close_font_picker(&mut self, cx: &mut Context<Self>) {
-        self.settings_font_picker = None;
-        self.settings_font_picker_editor = None;
+        if let Some(picker) = self.settings_font_picker.take() {
+            self.restore_font_picker_focus(&picker, cx);
+        } else {
+            self.settings_font_picker_editor = None;
+        }
         self.font_picker_trigger_position = None;
         cx.notify();
+    }
+
+    fn restore_font_picker_focus(&mut self, picker: &FontPickerState, cx: &mut Context<Self>) {
+        let Some(input) = self.settings_font_picker_editor.take() else {
+            return;
+        };
+        let input_focus = input.focus_handle(cx);
+        let editor = cx.entity().downgrade();
+        let previous_focus = picker.previous_focus.clone();
+        let origin_window = picker.origin_window;
+        let origin_pane = picker.origin_pane;
+        let origin_tab = picker.origin_tab.clone();
+        cx.defer(move |cx| {
+            let Some(editor) = editor.upgrade() else {
+                return;
+            };
+            let view = editor.read(cx);
+            if view.settings_font_picker.is_some()
+                || view.dialog.is_some()
+                || view.context_menu_takes_focus()
+                || view.current_pane_id() != origin_pane
+                || view.active_tab_id != origin_tab
+                || !cx
+                    .windows()
+                    .iter()
+                    .any(|window| window.window_id() == origin_window.window_id())
+            {
+                return;
+            }
+            if let Err(error) = origin_window.update(cx, |_, window, _| {
+                if input_focus.is_focused(window) {
+                    if let Some(previous) =
+                        previous_focus.as_ref().and_then(|focus| focus.upgrade())
+                    {
+                        window.focus(&previous);
+                    } else {
+                        window.blur();
+                    }
+                }
+            }) {
+                eprintln!("Failed to restore settings picker focus: {error:#}");
+            }
+        });
     }
 
     /// Render the font picker as a top-level overlay (called from render.rs).
@@ -2954,7 +2979,7 @@ impl EditorView {
 
     fn apply_font_selection(&mut self, font_name: String, cx: &mut Context<Self>) {
         if let Some(picker) = self.settings_font_picker.take() {
-            self.settings_font_picker_editor = None;
+            self.restore_font_picker_focus(&picker, cx);
             self.font_picker_trigger_position = None;
             match (picker.role, picker.option_index) {
                 (FontRole::UiFont, _) => {
@@ -3127,6 +3152,310 @@ mod tests {
     use super::*;
     use gpui::Styled;
 
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn settings_switches_support_keyboard_focus_and_activation(cx: &mut gpui::TestAppContext) {
+        use gpui::{AppContext as _, Entity, Render, Subscription};
+
+        struct SettingsHarness(Entity<EditorView>, Subscription);
+        impl Render for SettingsHarness {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let _ = &self.1;
+                self.0.update(cx, |editor, cx| {
+                    div()
+                        .tab_group()
+                        .flex()
+                        .flex_col()
+                        .child(editor.render_boolean_settings_checkbox(
+                            "first-switch",
+                            editor.app_settings.auto_pairing,
+                            SettingsOptionAction::AutoPairing(false),
+                            SettingsOptionAction::AutoPairing(true),
+                            cx,
+                        ))
+                        .child(editor.render_boolean_settings_checkbox(
+                            "second-switch",
+                            editor.app_settings.show_whitespace,
+                            SettingsOptionAction::ShowWhitespace(false),
+                            SettingsOptionAction::ShowWhitespace(true),
+                            cx,
+                        ))
+                        .child(editor.render_settings_stepper_button(
+                            "ui-scale-inc",
+                            "+",
+                            true,
+                            None,
+                            cx,
+                            |editor, cx| editor.apply_ui_scale(editor.ui_scale + 0.1, cx),
+                        ))
+                        .child(editor.render_settings_help_button(200.0, cx))
+                })
+            }
+        }
+        let editor = cx.update(|cx| {
+            cx.new(|cx| {
+                let mut editor = EditorView::new_with_mode(cx, true, false, Some("text"), false);
+                editor.app_settings = AppSettings::default();
+                editor.ui_scale = 1.0;
+                editor.styles.ui.spec.animations_enabled = false;
+                editor
+            })
+        });
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            SettingsHarness(editor.clone(), cx.observe(&editor, |_, _, cx| cx.notify()))
+        });
+        cx.run_until_parked();
+        let initial = cx.update(|_, cx| editor.read(cx).app_settings.auto_pairing);
+        let bounds = cx.debug_bounds("first-switch").expect("settings switch");
+        cx.simulate_click(bounds.center(), Default::default());
+        cx.run_until_parked();
+        let first = cx.update(|window, cx| {
+            assert_ne!(editor.read(cx).app_settings.auto_pairing, initial);
+            window.focused(cx).expect("switch focused")
+        });
+        cx.simulate_keystrokes("space");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("space").unwrap(),
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(editor.read(cx).app_settings.auto_pairing, initial));
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        cx.update(|window, cx| assert_ne!(window.focused(cx), Some(first.clone())));
+        let initial_scale = cx.update(|_, cx| editor.read(cx).ui_scale);
+        cx.simulate_keystrokes("tab space");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("space").unwrap(),
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(editor.read(cx).ui_scale > initial_scale));
+        cx.simulate_keystrokes("shift-tab");
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked();
+        cx.update(|window, cx| assert_eq!(window.focused(cx), Some(first)));
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert_eq!(
+                editor.read(cx).active_tab_id.as_deref(),
+                Some(crate::editor::WELCOME_TAB_ID)
+            )
+        });
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn settings_picker_returns_focus_after_keyboard_selection_and_escape(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{AppContext as _, Entity, Render, Subscription};
+
+        struct SettingsHarness(Entity<EditorView>, Subscription);
+        impl Render for SettingsHarness {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let _ = &self.1;
+                self.0.update(cx, |editor, cx| {
+                    let picker = editor.settings_font_picker.clone();
+                    div()
+                        .tab_group()
+                        .size_full()
+                        .child(
+                            div()
+                                .w_full()
+                                .debug_selector(|| "test-picker-row".to_string())
+                                .child(editor.render_picker_control(
+                                    "Markdown",
+                                    FontRole::LinkSyntax,
+                                    0,
+                                    cx,
+                                )),
+                        )
+                        .when_some(picker, |this, picker| {
+                            this.child(editor.render_font_picker_overlay(&picker, cx))
+                        })
+                })
+            }
+        }
+
+        let editor = cx.update(|cx| {
+            cx.new(|cx| {
+                let mut editor = EditorView::new_with_mode(cx, true, false, Some("text"), false);
+                editor.app_settings = AppSettings::default();
+                editor
+            })
+        });
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            SettingsHarness(editor.clone(), cx.observe(&editor, |_, _, cx| cx.notify()))
+        });
+        cx.run_until_parked();
+        let trigger = cx.update(|window, cx| {
+            window.focus_next();
+            window.focused(cx).expect("picker trigger focused")
+        });
+        for event in [
+            crate::text_input::TextInputEvent::Escape,
+            crate::text_input::TextInputEvent::Submit,
+        ] {
+            cx.simulate_keystrokes("enter");
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse("enter").unwrap(),
+            });
+            cx.run_until_parked();
+            let input = cx.update(|window, cx| {
+                let input = editor
+                    .read(cx)
+                    .settings_font_picker_editor
+                    .clone()
+                    .expect("picker opened");
+                assert!(input.focus_handle(cx).is_focused(window));
+                input
+            });
+            cx.update(|_, cx| input.update(cx, |_, cx| cx.emit(event)));
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                assert!(editor.read(cx).settings_font_picker.is_none());
+                assert_eq!(window.focused(cx), Some(trigger.clone()));
+            });
+        }
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        cx.run_until_parked();
+        let other = cx.update(|window, cx| {
+            let input = editor
+                .read(cx)
+                .settings_font_picker_editor
+                .clone()
+                .expect("picker reopened");
+            let other = cx.focus_handle();
+            input.update(cx, |_, cx| {
+                cx.emit(crate::text_input::TextInputEvent::Escape)
+            });
+            window.focus(&other);
+            other
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| assert_eq!(window.focused(cx), Some(other)));
+        cx.update(|window, _| window.focus(&trigger));
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                assert!(editor.settings_font_picker.is_some());
+                editor.active_tab_id = Some("different-tab".to_string());
+                editor.close_font_picker(cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| assert_ne!(window.focused(cx), Some(trigger)));
+        cx.update(|_, cx| {
+            editor.update(cx, |editor, _| {
+                editor.active_tab_id = None;
+            });
+        });
+        cx.run_until_parked();
+        let bounds = cx
+            .debug_bounds("test-picker-row")
+            .expect("picker trigger bounds");
+        cx.simulate_click(bounds.center(), Default::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let input = editor
+                .read(cx)
+                .settings_font_picker_editor
+                .as_ref()
+                .expect("picker opened by mouse");
+            assert!(input.focus_handle(cx).is_focused(window));
+        });
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn settings_segmented_options_support_keyboard_activation(cx: &mut gpui::TestAppContext) {
+        use gpui::{AppContext as _, Entity, Render, Subscription};
+
+        struct SettingsHarness(Entity<EditorView>, Subscription);
+        impl Render for SettingsHarness {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let _ = &self.1;
+                self.0.update(cx, |editor, cx| {
+                    div()
+                        .tab_group()
+                        .flex()
+                        .flex_col()
+                        .child(editor.render_minimap_position_control(cx))
+                        .child(editor.render_ui_corners_control(cx))
+                        .child(editor.render_theme_appearance_segment(
+                            ThemeAppearanceChoice::Dark,
+                            false,
+                            true,
+                            true,
+                            cx,
+                        ))
+                        .child(editor.render_theme_card(ThemeKind::dark_themes()[0], false, cx))
+                })
+            }
+        }
+
+        let editor = cx.update(|cx| {
+            cx.new(|cx| {
+                let mut editor = EditorView::new_with_mode(cx, true, false, Some("text"), false);
+                editor.app_settings = AppSettings::default();
+                editor.app_settings.minimap_position = MinimapPosition::Right;
+                editor.app_settings.ui_corners = crate::style::UiCorners::Full;
+                editor
+            })
+        });
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            SettingsHarness(editor.clone(), cx.observe(&editor, |_, _, cx| cx.notify()))
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.focus_next());
+        cx.simulate_keystrokes("space");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("space").unwrap(),
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert_eq!(
+                editor.read(cx).app_settings.minimap_position,
+                MinimapPosition::Left
+            );
+        });
+        cx.simulate_keystrokes("tab tab tab enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert_eq!(
+                editor.read(cx).app_settings.ui_corners,
+                crate::style::UiCorners::Square
+            );
+        });
+        cx.simulate_keystrokes("tab tab tab enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(editor.read(cx).theme_kind.is_dark()));
+        cx.simulate_keystrokes("tab enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(editor.read(cx).theme_kind, ThemeKind::dark_themes()[0]));
+    }
+
     #[test]
     fn attachment_template_help_explains_both_variables_in_every_ui_language() {
         for &language in UiLanguage::supported() {
@@ -3230,6 +3559,51 @@ mod tests {
         });
         assert!(cx.debug_bounds("attachment-template-error").is_none());
         assert!(cx.debug_bounds("${folderName}").is_some());
+        cx.update(|window, cx| {
+            let input = editor
+                .read(cx)
+                .settings_attachment_folder_editor
+                .clone()
+                .unwrap();
+            input.update(cx, |input, cx| input.set_text("attachments/", cx));
+            window.focus(&input.focus_handle(cx));
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab tab enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let input = editor
+                .read(cx)
+                .settings_attachment_folder_editor
+                .as_ref()
+                .unwrap()
+                .read(cx);
+            assert_eq!(input.text(), "attachments/${folderName}");
+            assert!(input.focus_handle.is_focused(window));
+        });
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let input = editor
+                .read(cx)
+                .settings_attachment_folder_editor
+                .as_ref()
+                .unwrap();
+            assert!(!input.focus_handle(cx).is_focused(window));
+        });
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let input = editor
+                .read(cx)
+                .settings_attachment_folder_editor
+                .as_ref()
+                .unwrap();
+            assert!(input.focus_handle(cx).is_focused(window));
+        });
     }
 
     #[test]
@@ -3325,6 +3699,52 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn settings_header_tab_navigation_reveals_offscreen_button(cx: &mut gpui::TestAppContext) {
+        use gpui::{AppContext, Entity, Render, Subscription};
+
+        struct SettingsHarness(Entity<EditorView>, Subscription);
+        impl Render for SettingsHarness {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let _ = &self.1;
+                div().tab_group().size_full().child(
+                    self.0
+                        .update(cx, |editor, cx| editor.render_settings_panel(window, cx)),
+                )
+            }
+        }
+        let editor = cx.update(|cx| {
+            cx.new(|cx| {
+                let mut editor = EditorView::new_with_mode(cx, true, false, Some(""), false);
+                editor.app_settings = AppSettings::default();
+                editor.styles.ui.spec.animations_enabled = false;
+                editor
+            })
+        });
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            SettingsHarness(editor.clone(), cx.observe(&editor, |_, _, cx| cx.notify()))
+        });
+        cx.simulate_resize(gpui::size(px(220.0), px(130.0)));
+        cx.run_until_parked();
+        cx.update(|window, _| window.focus_next());
+        for _ in 0..(1 + usize::from(crate::platform::capabilities::SELF_UPDATE)) {
+            cx.simulate_keystrokes("tab");
+        }
+        cx.run_until_parked();
+        let row = cx.debug_bounds("settings-header-actions").unwrap();
+        let button = cx.debug_bounds("settings-help-button").unwrap();
+        assert!(
+            button.left() >= row.left() && button.right() <= row.right(),
+            "button={button:?}, row={row:?}"
+        );
+        let viewport = cx.update(|_, cx| editor.read(cx).settings_scroll_handle.bounds());
+        assert!(
+            button.top() >= viewport.top() && button.bottom() <= viewport.bottom(),
+            "button={button:?}, viewport={viewport:?}"
+        );
     }
 
     #[test]

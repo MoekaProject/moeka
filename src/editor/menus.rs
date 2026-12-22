@@ -13,6 +13,443 @@ use crate::markdown::{BlockType, InlineKind, LineDecoration, raw_wiki_link_range
 use super::shortcut::{ShortcutRenderStyle, render_shortcut};
 use super::*;
 
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum WorkspaceMenuAction {
+    Settings,
+    Help,
+    AddLocal,
+    AddSsh,
+    NewFile,
+    NewFolder,
+    Sort(SidebarSortMode),
+    FileListDisplay(FileListDisplayMode),
+    Terminal(ChatAgentCli),
+    TerminalCommand(String, TerminalMenuCommand),
+    Image {
+        pane: PaneId,
+        tab: Option<String>,
+        path: Option<PathBuf>,
+        generation: u64,
+        reveal: bool,
+    },
+    SplitTab(String, PaneId, SplitDirection),
+    MoveTab(String, PaneId, usize),
+    RemoteCreate {
+        parent: moeka_fs::path::ResourcePath,
+        generation: u64,
+        folder: bool,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TerminalMenuCommand {
+    Copy,
+    Paste,
+    SelectAll,
+    Clear,
+}
+
+#[derive(Clone)]
+enum MenuItemBehavior {
+    DismissExport,
+    PreserveExport,
+    Workspace(usize),
+    Resource(ResourceMenuEntry),
+    ResourceExport(usize),
+    Tab(TabMenuAction),
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum TabMenuAction {
+    Close,
+    CloseOthers,
+    CloseLeft,
+    CloseRight,
+    CloseSaved,
+    Pin(bool),
+    Split(PaneId, SplitDirection),
+    Move(PaneId),
+    Chat(moeka_fs::path::ResourcePath, u64),
+    Export(Option<moeka_fs::path::ResourcePath>, u64),
+    RevealTree(moeka_fs::path::ResourcePath, u64),
+    RevealNative(PathBuf),
+    CopyPath(moeka_fs::path::ResourcePath, bool),
+}
+
+impl TabMenuAction {
+    fn pane_target(&self) -> Option<(PaneId, Option<SplitDirection>)> {
+        match self {
+            Self::Split(pane, direction) => Some((*pane, Some(*direction))),
+            Self::Move(pane) => Some((*pane, None)),
+            _ => None,
+        }
+    }
+}
+
+struct TabMenuRow {
+    action: Option<TabMenuAction>,
+    label: String,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct ResourceMenuEntry {
+    action: file_tree::ResourceMenuAction,
+    resource: moeka_fs::path::ResourcePath,
+    paths: Vec<moeka_fs::path::ResourcePath>,
+    is_dir: bool,
+    generation: u64,
+    starred: bool,
+    clipboard: Option<(Vec<moeka_fs::path::ResourcePath>, bool)>,
+    starred_workspace: Option<workspace_strip::WorkspaceKey>,
+}
+
+struct ResourceMenuRow {
+    entry: Option<ResourceMenuEntry>,
+    label: String,
+}
+
+#[derive(Clone, Copy)]
+struct ExportMenuOption {
+    label: &'static str,
+    icon: &'static str,
+    format: export::ExportFormat,
+    target: export::ExportTarget,
+}
+
+fn export_menu_options() -> Vec<ExportMenuOption> {
+    let formats = [
+        (
+            "Markdown",
+            "assets/icons/menu/markdown.svg",
+            export::ExportFormat::Markdown,
+        ),
+        (
+            "HTML",
+            "assets/icons/menu/html.svg",
+            export::ExportFormat::Html,
+        ),
+        (
+            "PDF",
+            "assets/icons/menu/pdf.svg",
+            export::ExportFormat::Pdf,
+        ),
+        (
+            "PNG",
+            "assets/icons/menu/png.svg",
+            export::ExportFormat::Png,
+        ),
+    ];
+    [export::ExportTarget::File, export::ExportTarget::Clipboard]
+        .into_iter()
+        .flat_map(|target| {
+            formats
+                .into_iter()
+                .map(move |(label, icon, format)| ExportMenuOption {
+                    label,
+                    icon,
+                    format,
+                    target,
+                })
+        })
+        .collect()
+}
+
+fn workspace_menu_actions(
+    kind: &ContextMenuKind,
+    editor: &EditorView,
+) -> Option<Vec<WorkspaceMenuAction>> {
+    let mut actions = match kind {
+        ContextMenuKind::SidebarSettings => vec![
+            WorkspaceMenuAction::Settings,
+            WorkspaceMenuAction::Help,
+            WorkspaceMenuAction::AddLocal,
+        ],
+        ContextMenuKind::AddWorkspace => vec![WorkspaceMenuAction::AddLocal],
+        ContextMenuKind::SidebarCreate => {
+            return Some(vec![
+                WorkspaceMenuAction::NewFile,
+                WorkspaceMenuAction::NewFolder,
+            ]);
+        }
+        ContextMenuKind::RemoteCreate { parent, generation } => {
+            return Some(
+                [false, true]
+                    .into_iter()
+                    .map(|folder| WorkspaceMenuAction::RemoteCreate {
+                        parent: parent.clone(),
+                        generation: *generation,
+                        folder,
+                    })
+                    .collect(),
+            );
+        }
+        ContextMenuKind::TerminalTabCreate => {
+            let mut agent_clis = ChatAgentCli::all();
+            agent_clis.sort_by_key(|agent_cli| !matches!(agent_cli, ChatAgentCli::Terminal));
+            return Some(
+                agent_clis
+                    .into_iter()
+                    .map(WorkspaceMenuAction::Terminal)
+                    .collect(),
+            );
+        }
+        ContextMenuKind::Terminal { tab_id } => {
+            let mut actions = [
+                TerminalMenuCommand::Copy,
+                TerminalMenuCommand::Paste,
+                TerminalMenuCommand::SelectAll,
+                TerminalMenuCommand::Clear,
+            ]
+            .into_iter()
+            .map(|command| WorkspaceMenuAction::TerminalCommand(tab_id.clone(), command))
+            .collect::<Vec<_>>();
+            if let Some(source) = editor.pane_id_for_tab(tab_id) {
+                actions.extend(
+                    [
+                        SplitDirection::Left,
+                        SplitDirection::Right,
+                        SplitDirection::Up,
+                        SplitDirection::Down,
+                    ]
+                    .into_iter()
+                    .map(|direction| {
+                        WorkspaceMenuAction::SplitTab(tab_id.clone(), source, direction)
+                    }),
+                );
+                actions.extend(
+                    editor
+                        .pane_layout
+                        .leaf_ids()
+                        .into_iter()
+                        .enumerate()
+                        .filter(|(_, pane)| *pane != source)
+                        .map(|(index, pane)| {
+                            WorkspaceMenuAction::MoveTab(tab_id.clone(), pane, index)
+                        }),
+                );
+            }
+            return Some(actions);
+        }
+        ContextMenuKind::Image {
+            pane_id,
+            tab_id,
+            path,
+            generation,
+        } => {
+            return Some(
+                [false, true]
+                    .into_iter()
+                    .map(|reveal| WorkspaceMenuAction::Image {
+                        pane: *pane_id,
+                        tab: tab_id.clone(),
+                        path: path.clone(),
+                        generation: *generation,
+                        reveal,
+                    })
+                    .collect(),
+            );
+        }
+        ContextMenuKind::SidebarSort { file_list } => {
+            let mut actions = vec![
+                WorkspaceMenuAction::Sort(SidebarSortMode::CreatedDesc),
+                WorkspaceMenuAction::Sort(SidebarSortMode::CreatedAsc),
+                WorkspaceMenuAction::Sort(SidebarSortMode::NameAsc),
+                WorkspaceMenuAction::Sort(SidebarSortMode::NameDesc),
+            ];
+            if *file_list {
+                actions.extend([
+                    WorkspaceMenuAction::FileListDisplay(FileListDisplayMode::Title),
+                    WorkspaceMenuAction::FileListDisplay(FileListDisplayMode::FileName),
+                ]);
+            }
+            return Some(actions);
+        }
+        _ => return None,
+    };
+    if crate::platform::capabilities::CHILD_PROCESSES {
+        actions.push(WorkspaceMenuAction::AddSsh);
+    }
+    Some(actions)
+}
+
+impl WorkspaceMenuAction {
+    fn pane_target(&self) -> Option<(PaneId, Option<SplitDirection>)> {
+        match self {
+            Self::SplitTab(_, pane, direction) => Some((*pane, Some(*direction))),
+            Self::MoveTab(_, pane, _) => Some((*pane, None)),
+            _ => None,
+        }
+    }
+
+    fn label(&self, editor: &EditorView) -> String {
+        match self {
+            Self::Settings => editor.t(crate::i18n::TextKey::SettingsTitle).to_owned(),
+            Self::Help => editor.t(crate::i18n::TextKey::HelpManual).to_owned(),
+            Self::AddLocal => crate::i18n::remote_text(editor.ui_language, "add_local_directory"),
+            Self::AddSsh => crate::i18n::remote_text(editor.ui_language, "add_ssh_directory"),
+            Self::NewFile => editor.t(crate::i18n::TextKey::NewFile).to_owned(),
+            Self::NewFolder => editor.t(crate::i18n::TextKey::MenuNewFolder).to_owned(),
+            Self::Sort(mode) => editor.t(mode.label_key()).to_owned(),
+            Self::FileListDisplay(mode) => editor.t(mode.label_key()).to_owned(),
+            Self::Terminal(cli) => cli.localized_label(editor.ui_language).to_owned(),
+            Self::TerminalCommand(_, command) => editor
+                .t(match command {
+                    TerminalMenuCommand::Copy => crate::i18n::TextKey::Copy,
+                    TerminalMenuCommand::Paste => crate::i18n::TextKey::Paste,
+                    TerminalMenuCommand::SelectAll => crate::i18n::TextKey::SelectAll,
+                    TerminalMenuCommand::Clear => crate::i18n::TextKey::ClearTerminal,
+                })
+                .to_owned(),
+            Self::Image { reveal, .. } => editor
+                .t(if *reveal {
+                    crate::i18n::TextKey::RevealInFinder
+                } else {
+                    crate::i18n::TextKey::Copy
+                })
+                .to_owned(),
+            Self::SplitTab(_, _, direction) => editor
+                .t(match direction {
+                    SplitDirection::Left => crate::i18n::TextKey::SplitTabLeft,
+                    SplitDirection::Right => crate::i18n::TextKey::SplitTabRight,
+                    SplitDirection::Up => crate::i18n::TextKey::SplitTabUp,
+                    SplitDirection::Down => crate::i18n::TextKey::SplitTabDown,
+                })
+                .to_owned(),
+            Self::MoveTab(_, _, index) => {
+                crate::i18n::move_tab_to_pane_label(editor.ui_language, index + 1)
+            }
+            Self::RemoteCreate { folder, .. } => editor
+                .t(if *folder {
+                    crate::i18n::TextKey::MenuNewFolder
+                } else {
+                    crate::i18n::TextKey::NewFile
+                })
+                .to_owned(),
+        }
+    }
+
+    fn icon(&self) -> Option<&'static str> {
+        match self {
+            Self::Settings => Some("assets/icons/appearance/setting.svg"),
+            Self::Help => Some(DOC_SVG_PATH),
+            Self::AddLocal => Some("assets/icons/menu/new-folder.svg"),
+            Self::AddSsh => Some("assets/icons/menu/terminal.svg"),
+            Self::NewFile => Some(MENU_NEW_FILE_SVG_PATH),
+            Self::NewFolder => Some(MENU_NEW_FOLDER_SVG_PATH),
+            Self::Sort(_) | Self::FileListDisplay(_) => None,
+            Self::Terminal(cli) => Some(cli.icon_path()),
+            Self::TerminalCommand(..) | Self::SplitTab(..) | Self::MoveTab(..) => None,
+            Self::Image { reveal: false, .. } => Some(MENU_COPY_SVG_PATH),
+            Self::Image { reveal: true, .. } => Some(MENU_LOCATE_SVG_PATH),
+            Self::RemoteCreate { folder: true, .. } => Some(MENU_NEW_FOLDER_SVG_PATH),
+            Self::RemoteCreate { folder: false, .. } => Some(MENU_NEW_FILE_SVG_PATH),
+        }
+    }
+
+    fn checked(&self, editor: &EditorView) -> bool {
+        match self {
+            Self::Sort(mode) => editor.sidebar_sort_mode == *mode,
+            Self::FileListDisplay(mode) => editor.file_list_display_mode == *mode,
+            _ => false,
+        }
+    }
+
+    fn activate(&self, editor: &mut EditorView, window: &mut Window, cx: &mut Context<EditorView>) {
+        match self {
+            Self::Settings => editor.open_settings_tab(cx),
+            Self::Help => editor.open_welcome_tab(cx),
+            Self::AddLocal => editor.pick_workspace_folder(cx),
+            Self::AddSsh => editor.on_connect_ssh(&crate::actions::ConnectSsh, window, cx),
+            Self::NewFile => editor.start_create_file(editor.sidebar_root.clone(), window, cx),
+            Self::NewFolder => editor.start_create_dir(editor.sidebar_root.clone(), window, cx),
+            Self::Sort(mode) => {
+                editor.sidebar_sort_mode = *mode;
+                editor.app_settings.set_sidebar_sort_mode(*mode);
+                editor.app_settings.save();
+                if editor.workspace_search_visible {
+                    editor.clear_workspace_search_preview_state();
+                    editor.sort_workspace_search_results();
+                    editor.workspace_search_scroll_handle.scroll_to_item(0);
+                    editor.workspace_search_render_limit =
+                        super::list_viewport::SEARCH_LIST_POLICY.initial_count;
+                }
+                editor.invalidate_sidebar_items_cache();
+                editor.context_menu = None;
+                cx.notify();
+            }
+            Self::FileListDisplay(mode) => {
+                editor.file_list_display_mode = *mode;
+                editor.app_settings.set_file_list_display_mode(*mode);
+                editor.app_settings.save();
+                editor.context_menu = None;
+                cx.notify();
+            }
+            Self::RemoteCreate {
+                parent,
+                generation,
+                folder,
+            } => {
+                if editor.remote_generation == *generation {
+                    editor.start_remote_sidebar_create(parent.clone(), *folder, window, cx);
+                }
+            }
+            Self::Terminal(cli) => {
+                editor.create_terminal_tab(*cli, cx);
+            }
+            Self::TerminalCommand(id, command) => match command {
+                TerminalMenuCommand::Copy => {
+                    let _ = editor.copy_chat_terminal_selection(id, cx);
+                }
+                TerminalMenuCommand::Paste => editor.paste_chat_terminal_from_clipboard(id, cx),
+                TerminalMenuCommand::SelectAll => {
+                    let _ = editor.select_all_chat_terminal(id, cx);
+                }
+                TerminalMenuCommand::Clear => editor.clear_terminal(id, cx),
+            },
+            Self::Image {
+                pane,
+                tab,
+                path,
+                generation,
+                reveal,
+            } => {
+                if editor.current_pane_id() != *pane
+                    || &editor.active_tab_id != tab
+                    || &editor.current_file_path != path
+                    || editor.remote_generation != *generation
+                    || !editor.active_tab_is_image()
+                {
+                    editor.notify_error(editor.t(crate::i18n::TextKey::Unavailable).to_owned(), cx);
+                } else if *reveal {
+                    if let Some(path) = path {
+                        editor.reveal_in_file_manager(path, cx);
+                    }
+                } else {
+                    editor.copy_active_image_to_clipboard(cx);
+                }
+            }
+            Self::SplitTab(id, source, direction) => {
+                if editor.pane_id_for_tab(id) == Some(*source) {
+                    editor.split_pane_with_tab(*source, *direction, id, cx);
+                } else {
+                    editor.notify_error(editor.t(crate::i18n::TextKey::Unavailable).to_owned(), cx);
+                }
+            }
+            Self::MoveTab(id, target, _) => {
+                if editor
+                    .pane_id_for_tab(id)
+                    .is_some_and(|source| source != *target)
+                    && editor.pane_layout.leaf_ids().contains(target)
+                {
+                    editor.move_tab_to_pane(id, *target, None, cx);
+                } else {
+                    editor.notify_error(editor.t(crate::i18n::TextKey::Unavailable).to_owned(), cx);
+                }
+            }
+        }
+    }
+}
+
 // Menu construction must not probe mounts just to decide which actions to show.
 fn lexical_menu_image_path(
     raw: &str,
@@ -49,10 +486,12 @@ mod filesystem_free_menu_tests {
 
         struct Harness(gpui::Entity<EditorView>, Subscription);
         impl Render for Harness {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 let _ = &self.1;
                 self.0.update(cx, |editor, cx| {
-                    div().size_full().child(editor.render_context_menu(cx))
+                    div()
+                        .size_full()
+                        .child(editor.render_context_menu(window, cx))
                 })
             }
         }
@@ -98,10 +537,12 @@ mod filesystem_free_menu_tests {
         use moeka_fs::path::{FilesystemId, NativePath, ResourcePath};
         struct Harness(gpui::Entity<EditorView>, Subscription);
         impl Render for Harness {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 let _ = &self.1;
                 self.0.update(cx, |editor, cx| {
-                    div().size_full().child(editor.render_context_menu(cx))
+                    div()
+                        .size_full()
+                        .child(editor.render_context_menu(window, cx))
                 })
             }
         }
@@ -225,10 +666,12 @@ mod filesystem_free_menu_tests {
 
         struct Harness(gpui::Entity<EditorView>, Subscription);
         impl Render for Harness {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 let _ = &self.1;
                 self.0.update(cx, |editor, cx| {
-                    div().size_full().child(editor.render_context_menu(cx))
+                    div()
+                        .size_full()
+                        .child(editor.render_context_menu(window, cx))
                 })
             }
         }
@@ -475,6 +918,62 @@ enum FormatMenuHoverBehavior {
     ClearSubmenu,
 }
 
+type MenuHandler = Rc<dyn Fn(&mut EditorView, &mut Window, &mut Context<EditorView>)>;
+
+#[derive(Clone)]
+enum GenericMenuAction {
+    Activate(MenuHandler),
+    Submenu(ContextMenuKind),
+}
+
+#[derive(Clone)]
+struct GenericMenuEntry {
+    action: GenericMenuAction,
+    row: usize,
+}
+
+#[derive(Clone)]
+struct GenericMenuOrigin {
+    pane: PaneId,
+    tab: Option<String>,
+    path: Option<PathBuf>,
+    source: Arc<str>,
+    selection: Range<usize>,
+    line: Option<usize>,
+    cells: Option<table_handles::TableCellSelection>,
+    border: Option<table_handles::TableBorderSelection>,
+    generation: u64,
+}
+
+impl GenericMenuOrigin {
+    fn matches(&self, editor: &EditorView) -> bool {
+        self.pane == editor.current_pane_id()
+            && self.tab == editor.active_tab_id
+            && self.path == editor.current_file_path
+            && self.source.as_ref() == editor.buffer.text()
+            && self.selection == editor.cursor.selection_range()
+            && self.line == editor.line_format_toolbar_line
+            && self.cells == editor.table_cell_selection
+            && self.border == editor.table_handles.selection
+            && self.generation == editor.remote_generation
+    }
+}
+
+#[derive(Default)]
+pub(super) struct GenericMenuState {
+    origin: Option<GenericMenuOrigin>,
+    main: RefCell<Vec<GenericMenuEntry>>,
+    submenu: RefCell<Vec<GenericMenuEntry>>,
+    rendering_submenu: Cell<bool>,
+    main_row: Cell<usize>,
+    submenu_row: Cell<usize>,
+    main_scroll: ScrollHandle,
+    submenu_scroll: ScrollHandle,
+    selected: Option<usize>,
+    submenu_selected: Option<usize>,
+    keyboard_navigation: bool,
+}
+
 struct SlashMenuItem {
     label: String,
     filter_text: &'static str,
@@ -576,6 +1075,12 @@ impl gpui::Element for SelectionToolbarHoverRegion {
             }
             let hovered = hitbox.is_hovered(window) && !cx.has_active_drag();
             editor.update(cx, |this, cx| {
+                if this.format_toolbar_menu_origin.is_some()
+                    || this.generic_menu.keyboard_navigation
+                {
+                    this.cancel_selection_toolbar_menu_open(region);
+                    return;
+                }
                 if hovered && let Some(kind) = &menu_kind {
                     if let ContextMenuKind::TableResize { table_start_line } = kind
                         && region == "table-cells-trigger"
@@ -805,6 +1310,50 @@ fn context_more_actions() -> [(FormatMenuAction, &'static str, Option<SharedStri
     ]
 }
 
+fn format_more_actions(
+    toolbar: bool,
+) -> Vec<(FormatMenuAction, &'static str, Option<SharedString>)> {
+    let mut actions = if toolbar {
+        vec![(FormatMenuAction::HorizontalRule, FMT_SPLIT_SVG, None)]
+    } else {
+        context_more_actions().into_iter().collect()
+    };
+    actions.extend([
+        (
+            FormatMenuAction::WikiLink,
+            FMT_WIKI_LINK_SVG,
+            Some("[[".into()),
+        ),
+        (
+            FormatMenuAction::Superscript,
+            FMT_SUPERSCRIPT_SVG,
+            Some("^text^".into()),
+        ),
+        (
+            FormatMenuAction::Subscript,
+            FMT_SUBSCRIPT_SVG,
+            Some("~text~".into()),
+        ),
+        (
+            FormatMenuAction::Footnote,
+            FMT_FOOTNOTE_SVG,
+            Some("[^note]".into()),
+        ),
+        (FormatMenuAction::DateTime, FMT_DATE_TIME_SVG, None),
+        (
+            FormatMenuAction::CalloutTip,
+            FMT_CALLOUT_TIP_SVG,
+            Some("> [!TIP]".into()),
+        ),
+        (
+            FormatMenuAction::Highlight,
+            FMT_HIGHLIGHT_SVG,
+            Some("==text==".into()),
+        ),
+    ]);
+    actions
+}
+
 fn toolbar_side_menu_position(
     toolbar_left: f32,
     toolbar_top: f32,
@@ -1015,6 +1564,1066 @@ impl TableMenuSelection {
 }
 
 impl EditorView {
+    pub(super) fn install_context_menu_key_priority(&mut self, cx: &mut Context<Self>) {
+        if self.context_menu_key_subscription.is_some() {
+            return;
+        }
+        let editor = cx.entity().downgrade();
+        self.context_menu_key_subscription =
+            Some(cx.intercept_keystrokes(move |event, window, cx| {
+                let Some(editor) = editor.upgrade() else {
+                    return;
+                };
+                if editor.read(cx).presentation_window != Some(window.window_handle())
+                    || !editor.read(cx).context_menu_takes_focus()
+                {
+                    return;
+                }
+                let event = gpui::KeyDownEvent {
+                    keystroke: event.keystroke.clone(),
+                    is_held: false,
+                };
+                editor.update(cx, |this, cx| {
+                    use crate::ui::interaction::{MenuKey, menu_key};
+                    window.suppress_key_release(&event.keystroke);
+                    if !matches!(menu_key(&event), MenuKey::Modified) {
+                        let handlers = [
+                            Self::on_workspace_menu_key_down,
+                            Self::on_tab_menu_key_down,
+                            Self::on_pdf_menu_key_down,
+                            Self::on_resource_menu_key_down,
+                            Self::on_front_matter_menu_key_down,
+                            Self::on_toolbar_format_menu_key_down,
+                            Self::on_context_menu_priority_key_down,
+                        ];
+                        for handler in handlers {
+                            handler(this, &event, window, cx);
+                            if window.default_prevented() {
+                                break;
+                            }
+                        }
+                    }
+                    window.prevent_default();
+                    cx.stop_propagation();
+                });
+            }));
+    }
+
+    pub(super) fn context_menu_takes_focus(&self) -> bool {
+        self.dialog.is_none()
+            && self.context_menu_opacity_target > 0.0
+            && self.context_menu.as_ref().is_some_and(|menu| {
+                !matches!(menu.kind, ContextMenuKind::WikiLink)
+                    && !(matches!(menu.kind, ContextMenuKind::Format)
+                        && self.slash_menu_start.is_some())
+            })
+    }
+
+    fn generic_menu_active(&self) -> bool {
+        self.context_menu_takes_focus()
+            && self.context_menu.as_ref().is_some_and(|menu| {
+                matches!(
+                    menu.kind,
+                    ContextMenuKind::Format
+                        | ContextMenuKind::FormatHeading
+                        | ContextMenuKind::FormatMore
+                        | ContextMenuKind::Table { .. }
+                        | ContextMenuKind::TableBorder { .. }
+                )
+            })
+    }
+
+    fn register_generic_menu_item(
+        &self,
+        item: AnyElement,
+        action: GenericMenuAction,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if !self.generic_menu_active() {
+            return item;
+        }
+        let submenu = self.generic_menu.rendering_submenu.get();
+        let entries = if submenu {
+            &self.generic_menu.submenu
+        } else {
+            &self.generic_menu.main
+        };
+        let index = entries.borrow().len();
+        let row = if submenu {
+            &self.generic_menu.submenu_row
+        } else {
+            &self.generic_menu.main_row
+        };
+        entries.borrow_mut().push(GenericMenuEntry {
+            action,
+            row: row.get(),
+        });
+        row.set(row.get() + 1);
+        let selected = if submenu {
+            self.generic_menu.submenu_selected
+        } else {
+            self.generic_menu.selected
+        };
+        let background = self
+            .styles
+            .menu_item(false)
+            .control
+            .resolve(crate::style::ControlState {
+                selected: true,
+                ..Default::default()
+            })
+            .background;
+        div()
+            .id(SharedString::from(format!(
+                "menu-keyboard-{submenu}-{index}"
+            )))
+            .w_full()
+            .when(selected == Some(index), |item| item.bg(background))
+            .on_hover(cx.listener(move |this, hovered, _, cx| {
+                if *hovered {
+                    let selected = if submenu {
+                        &mut this.generic_menu.submenu_selected
+                    } else {
+                        &mut this.generic_menu.selected
+                    };
+                    if *selected != Some(index) {
+                        *selected = Some(index);
+                        cx.notify();
+                    }
+                }
+            }))
+            .child(item)
+            .into_any_element()
+    }
+
+    pub(super) fn on_context_menu_priority_key_down(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::ui::interaction::{MenuKey, menu_key};
+        if !self.context_menu_takes_focus() {
+            return;
+        }
+        self.generic_menu.keyboard_navigation = true;
+        let key = menu_key(event);
+        if matches!(key, MenuKey::Escape) {
+            if self.context_submenu.take().is_some() {
+                self.generic_menu.submenu_selected = None;
+                self.resource_export_selected = None;
+                self.context_submenu_hovered = false;
+                self.context_submenu_aim = None;
+                cx.notify();
+            } else {
+                self.close_context_menu(cx);
+            }
+        } else if let Some(ContextMenuKind::TableResize { table_start_line }) =
+            self.context_menu.as_ref().map(|menu| menu.kind.clone())
+        {
+            let current_size = self
+                .table_lines_for_block(table_start_line)
+                .map(|(_, _, lines)| {
+                    let model = crate::table_ops::parse_table_block(&lines);
+                    (model.data_rows.len().max(1), model.col_count.max(1))
+                });
+            let (mut rows, mut columns) = self.table_size_hover.or(current_size).unwrap_or((1, 1));
+            let max_rows = crate::table_ops::TABLE_SIZE_PICKER_MAX_ROWS;
+            let max_columns = crate::table_ops::TABLE_SIZE_PICKER_MAX_COLUMNS;
+            rows = rows.clamp(1, max_rows);
+            columns = columns.clamp(1, max_columns);
+            match event.keystroke.key.as_str() {
+                "up" => rows = rows.saturating_sub(1).max(1),
+                "down" => rows = (rows + 1).min(max_rows),
+                "left" => columns = columns.saturating_sub(1).max(1),
+                "right" => columns = (columns + 1).min(max_columns),
+                "home" => (rows, columns) = (1, 1),
+                "end" => (rows, columns) = (max_rows, max_columns),
+                "enter" | "space" => {
+                    if self.generic_menu_source_current() && !self.active_tab_is_read_only() {
+                        window.focus(&self.focus_handle);
+                        self.table_resize(table_start_line, rows, columns, cx);
+                    } else {
+                        self.close_context_menu(cx);
+                        self.notify_error(self.t(crate::i18n::TextKey::Unavailable).to_owned(), cx);
+                    }
+                }
+                "tab" => self.close_context_menu(cx),
+                _ => {}
+            }
+            if self.context_menu.is_some() {
+                self.table_size_hover = Some((rows, columns));
+                cx.notify();
+            }
+        } else if self.generic_menu_active() {
+            let submenu = self.context_submenu.is_some();
+            let entries = if submenu {
+                self.generic_menu.submenu.borrow().clone()
+            } else {
+                self.generic_menu.main.borrow().clone()
+            };
+            match key {
+                MenuKey::Move(direction) => {
+                    let indices: Vec<_> = (0..entries.len()).collect();
+                    let selected = if submenu {
+                        &mut self.generic_menu.submenu_selected
+                    } else {
+                        &mut self.generic_menu.selected
+                    };
+                    *selected =
+                        crate::ui::interaction::menu_selection(&indices, *selected, direction);
+                    if let Some(entry) = selected.and_then(|index| entries.get(index)) {
+                        let scroll = if submenu {
+                            &self.generic_menu.submenu_scroll
+                        } else {
+                            &self.generic_menu.main_scroll
+                        };
+                        scroll.scroll_to_item(self.context_menu_scroll_index(entry.row));
+                    }
+                    cx.notify();
+                }
+                MenuKey::CloseSubmenu if submenu => {
+                    self.context_submenu = None;
+                    self.context_submenu_aim = None;
+                    self.context_submenu_hovered = false;
+                    self.generic_menu.submenu_selected = None;
+                    cx.notify();
+                }
+                MenuKey::Activate | MenuKey::OpenSubmenu => {
+                    let selected = if submenu {
+                        self.generic_menu.submenu_selected
+                    } else {
+                        self.generic_menu.selected
+                    };
+                    if let Some(entry) = selected.and_then(|index| entries.get(index)).cloned() {
+                        if !self.generic_menu_source_current() {
+                            self.close_context_menu(cx);
+                            self.notify_error(
+                                self.t(crate::i18n::TextKey::Unavailable).to_owned(),
+                                cx,
+                            );
+                        } else {
+                            match entry.action {
+                                GenericMenuAction::Submenu(kind) => {
+                                    self.context_submenu = Some(kind);
+                                    self.context_submenu_aim = None;
+                                    self.context_submenu_hovered = false;
+                                    self.generic_menu.submenu_selected = None;
+                                    cx.notify();
+                                }
+                                GenericMenuAction::Activate(handler)
+                                    if matches!(key, MenuKey::Activate) =>
+                                {
+                                    window.focus(&self.focus_handle);
+                                    handler(self, window, cx);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                MenuKey::Tab => self.close_context_menu(cx),
+                _ => {}
+            }
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+    }
+
+    fn generic_menu_source_current(&self) -> bool {
+        self.generic_menu
+            .origin
+            .as_ref()
+            .is_some_and(|origin| origin.matches(self))
+    }
+
+    fn shared_menu_handler(
+        &self,
+        handler: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> MenuHandler {
+        let origin = self
+            .generic_menu_active()
+            .then(|| self.generic_menu.origin.clone())
+            .flatten();
+        Rc::new(move |this, window, cx| {
+            if origin.as_ref().is_some_and(|origin| !origin.matches(this)) {
+                this.close_context_menu(cx);
+                this.notify_error(this.t(crate::i18n::TextKey::Unavailable).to_owned(), cx);
+                return;
+            }
+            handler(this, window, cx);
+        })
+    }
+
+    fn restore_context_menu_focus_later(&self, cx: &mut Context<Self>) {
+        let Some(window) = self.presentation_window else {
+            return;
+        };
+        let editor = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            let Some(editor) = editor.upgrade() else {
+                return;
+            };
+            if editor.read(cx).context_menu_takes_focus()
+                || editor.read(cx).dialog.is_some()
+                || !cx
+                    .windows()
+                    .iter()
+                    .any(|open| open.window_id() == window.window_id())
+            {
+                return;
+            }
+            if let Err(error) = window.update(cx, |_, window, cx| {
+                editor.update(cx, |editor, _| editor.context_menu_focus.leave(window));
+            }) {
+                eprintln!("Failed to restore context menu focus: {error:#}");
+            }
+        });
+    }
+
+    fn front_matter_menu_current(
+        &self,
+        kind: &ContextMenuKind,
+    ) -> Option<(usize, front_matter::FrontMatterType)> {
+        let ContextMenuKind::FrontMatterType {
+            line,
+            pane_id,
+            tab_id,
+            source,
+        } = kind
+        else {
+            return None;
+        };
+        if !front_matter_type_menu_matches(
+            self.current_pane_id(),
+            self.active_tab_id.as_deref(),
+            self.buffer.text(),
+            *pane_id,
+            tab_id.as_deref(),
+            source,
+        ) {
+            return None;
+        }
+        front_matter::property_type(&self.buffer, &self.decorations, *line)
+            .map(|current| (*line, current))
+    }
+
+    fn front_matter_menu_choice_enabled(
+        &self,
+        kind: &ContextMenuKind,
+        target: front_matter::FrontMatterType,
+    ) -> bool {
+        let current = self.front_matter_menu_current(kind);
+        front_matter_type_choice_enabled(
+            current.map(|(_, ty)| ty),
+            target,
+            self.active_tab_is_read_only(),
+            || {
+                current.is_some_and(|(line, _)| {
+                    front_matter::type_change_edit(&self.buffer, &self.decorations, line, target)
+                        .is_some()
+                })
+            },
+        )
+    }
+
+    fn activate_front_matter_menu_choice(
+        &mut self,
+        kind: &ContextMenuKind,
+        target: front_matter::FrontMatterType,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.front_matter_menu_choice_enabled(kind, target) {
+            self.notify_error(self.t(crate::i18n::TextKey::Unavailable).to_string(), cx);
+            return;
+        }
+        let Some((line, current)) = self.front_matter_menu_current(kind) else {
+            return;
+        };
+        self.close_context_menu(cx);
+        if current != target {
+            self.change_front_matter_type(line, target, cx);
+        }
+    }
+
+    pub(super) fn on_front_matter_menu_key_down(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::ui::interaction::{MenuKey, menu_key};
+
+        if self.dialog.is_some() {
+            return;
+        }
+        let Some(kind @ ContextMenuKind::FrontMatterType { .. }) =
+            self.context_menu.as_ref().map(|menu| menu.kind.clone())
+        else {
+            return;
+        };
+        let key = menu_key(event);
+        if matches!(key, MenuKey::Modified) {
+            self.close_context_menu(cx);
+            return;
+        }
+        if matches!(key, MenuKey::Escape) {
+            return;
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+        if self.context_menu_opacity_target == 0.0 {
+            return;
+        }
+        match key {
+            MenuKey::Move(direction) => {
+                let indices: Vec<_> = front_matter::TYPES
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, target)| {
+                        self.front_matter_menu_choice_enabled(&kind, *target)
+                            .then_some(index)
+                    })
+                    .collect();
+                self.workspace_menu_selected = crate::ui::interaction::menu_selection(
+                    &indices,
+                    self.workspace_menu_selected,
+                    direction,
+                );
+                if let Some(index) = self.workspace_menu_selected {
+                    self.workspace_menu_scroll
+                        .scroll_to_item(self.context_menu_scroll_index(index));
+                }
+                cx.notify();
+            }
+            MenuKey::Activate => {
+                if let Some(target) = self
+                    .workspace_menu_selected
+                    .and_then(|index| front_matter::TYPES.get(index).copied())
+                {
+                    self.activate_front_matter_menu_choice(&kind, target, cx);
+                }
+            }
+            MenuKey::Tab => self.close_context_menu(cx),
+            _ => {}
+        }
+    }
+
+    fn activate_toolbar_format_action(&mut self, action: FormatMenuAction, cx: &mut Context<Self>) {
+        if self
+            .format_toolbar_menu_origin
+            .as_ref()
+            .is_some_and(|(pane, tab, source, line)| {
+                *pane != self.current_pane_id()
+                    || *tab != self.active_tab_id
+                    || source != self.buffer.text()
+                    || self.line_format_toolbar_line != Some(*line)
+                    || self.active_tab_is_read_only()
+            })
+        {
+            self.close_context_menu(cx);
+            self.notify_error(self.t(crate::i18n::TextKey::Unavailable).to_owned(), cx);
+            return;
+        }
+        self.execute_format_menu_action(action, cx);
+    }
+
+    pub(super) fn on_toolbar_format_menu_key_down(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::ui::interaction::{MenuKey, menu_key};
+        if self.dialog.is_some()
+            || self.format_toolbar_menu_origin.is_none()
+            || !self
+                .context_menu
+                .as_ref()
+                .is_some_and(|menu| matches!(menu.kind, ContextMenuKind::FormatMore))
+        {
+            return;
+        }
+        let key = menu_key(event);
+        if matches!(key, MenuKey::Escape) {
+            return;
+        }
+        if matches!(key, MenuKey::Modified) {
+            self.close_context_menu(cx);
+            return;
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+        if self.context_menu_opacity_target == 0.0 {
+            return;
+        }
+        let actions = format_more_actions(true);
+        match key {
+            MenuKey::Move(direction) => {
+                let indices: Vec<_> = (0..actions.len()).collect();
+                self.workspace_menu_selected = crate::ui::interaction::menu_selection(
+                    &indices,
+                    self.workspace_menu_selected,
+                    direction,
+                );
+                if let Some(index) = self.workspace_menu_selected {
+                    self.workspace_menu_scroll
+                        .scroll_to_item(self.context_menu_scroll_index(index));
+                }
+                cx.notify();
+            }
+            MenuKey::Activate => {
+                if let Some((action, _, _)) = self
+                    .workspace_menu_selected
+                    .and_then(|index| actions.get(index))
+                {
+                    window.focus(&self.focus_handle);
+                    self.activate_toolbar_format_action(*action, cx);
+                }
+            }
+            MenuKey::Tab => self.close_context_menu(cx),
+            _ => {}
+        }
+    }
+
+    fn resource_menu_rows_for_current(&self) -> Option<Vec<ResourceMenuRow>> {
+        self.resource_menu_rows_for_kind(&self.context_menu.as_ref()?.kind)
+    }
+
+    fn resource_menu_rows_for_kind(&self, kind: &ContextMenuKind) -> Option<Vec<ResourceMenuRow>> {
+        match kind {
+            ContextMenuKind::FileTreeResource {
+                resource,
+                is_dir,
+                is_root,
+                generation,
+            } => Some(self.file_tree_resource_menu_rows(
+                resource.clone(),
+                *is_dir,
+                *is_root,
+                *generation,
+            )),
+            ContextMenuKind::SidebarStarred { path } => Some(self.starred_sidebar_menu_rows(path)),
+            _ => None,
+        }
+    }
+
+    fn pdf_menu_enabled(&self, kind: &ContextMenuKind, cx: &gpui::App) -> [bool; 2] {
+        let ContextMenuKind::Pdf {
+            tab_id,
+            content_id,
+            image,
+        } = kind
+        else {
+            return [false; 2];
+        };
+        let reader = self
+            .pdf_menu_view(tab_id, *content_id, cx)
+            .map(|view| view.read(cx));
+        if image.is_some() {
+            let enabled = reader.is_some_and(|view| !view.image_exporting());
+            [enabled, enabled]
+        } else {
+            let has_text = reader.is_some_and(|view| {
+                view.text
+                    .as_ref()
+                    .is_some_and(|pages| pages.iter().any(|page| !page.text.is_empty()))
+            });
+            [
+                has_text && reader.is_some_and(|view| view.has_selection()),
+                has_text,
+            ]
+        }
+    }
+
+    fn activate_pdf_menu_item(
+        &mut self,
+        kind: &ContextMenuKind,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if !self
+            .pdf_menu_enabled(kind, cx)
+            .get(index)
+            .copied()
+            .unwrap_or(false)
+        {
+            self.notify_error(self.t(crate::i18n::TextKey::Unavailable).to_owned(), cx);
+            return;
+        }
+        let ContextMenuKind::Pdf {
+            tab_id,
+            content_id,
+            image,
+        } = kind
+        else {
+            return;
+        };
+        let Some(view) = self.pdf_menu_view(tab_id, *content_id, cx).cloned() else {
+            self.notify_error(self.t(crate::i18n::TextKey::Unavailable).to_owned(), cx);
+            return;
+        };
+        self.close_context_menu(cx);
+        if let Some((page, image)) = image {
+            view.update(cx, |view, cx| {
+                view.export_image(*page, *image, index == 0, cx)
+            });
+        } else if index == 0 {
+            if let Some(text) = view.read(cx).selected_text() {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+        } else {
+            view.update(cx, |view, cx| view.select_all(cx));
+        }
+    }
+
+    pub(super) fn on_pdf_menu_key_down(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::ui::interaction::{MenuKey, menu_key};
+        if self.dialog.is_some() {
+            return;
+        }
+        let Some(kind @ ContextMenuKind::Pdf { .. }) =
+            self.context_menu.as_ref().map(|menu| menu.kind.clone())
+        else {
+            return;
+        };
+        let key = menu_key(event);
+        if matches!(key, MenuKey::Modified) {
+            self.close_context_menu(cx);
+            return;
+        }
+        if matches!(key, MenuKey::Escape) {
+            return;
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+        if self.context_menu_opacity_target == 0.0 {
+            return;
+        }
+        match key {
+            MenuKey::Move(direction) => {
+                let indices: Vec<_> = self
+                    .pdf_menu_enabled(&kind, cx)
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(index, enabled)| enabled.then_some(index))
+                    .collect();
+                self.workspace_menu_selected = crate::ui::interaction::menu_selection(
+                    &indices,
+                    self.workspace_menu_selected,
+                    direction,
+                );
+                if let Some(index) = self.workspace_menu_selected {
+                    self.workspace_menu_scroll
+                        .scroll_to_item(self.context_menu_scroll_index(index));
+                }
+                cx.notify();
+            }
+            MenuKey::Activate => {
+                if let Some(index) = self.workspace_menu_selected {
+                    self.activate_pdf_menu_item(&kind, index, cx);
+                }
+            }
+            MenuKey::Tab => self.close_context_menu(cx),
+            _ => {}
+        }
+    }
+    pub(super) fn on_tab_menu_key_down(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::ui::interaction::{MenuKey, menu_key};
+        if self.dialog.is_some() {
+            return;
+        }
+        let Some(ContextMenuKind::Tab { tab_id }) =
+            self.context_menu.as_ref().map(|menu| menu.kind.clone())
+        else {
+            return;
+        };
+        let key = menu_key(event);
+        if matches!(key, MenuKey::Modified) {
+            self.close_context_menu(cx);
+            return;
+        }
+        if matches!(key, MenuKey::Escape) {
+            return;
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+        if self.context_menu_opacity_target == 0.0 {
+            return;
+        }
+        let rows = self.tab_menu_rows(&tab_id);
+        let submenu_open = matches!(
+            &self.context_submenu,
+            Some(ContextMenuKind::Export { source: ExportMenuSource::Tab(id) }) if id == &tab_id
+        );
+        match key {
+            MenuKey::Move(direction) if submenu_open => {
+                let indices: Vec<_> = (0..export_menu_options().len()).collect();
+                self.resource_export_selected = crate::ui::interaction::menu_selection(
+                    &indices,
+                    self.resource_export_selected,
+                    direction,
+                );
+                if let Some(index) = self.resource_export_selected {
+                    self.resource_export_scroll
+                        .scroll_to_item(self.context_menu_scroll_index(index));
+                }
+                cx.notify();
+            }
+            MenuKey::Move(direction) => {
+                let indices: Vec<_> = rows
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, row)| row.action.as_ref().map(|_| index))
+                    .collect();
+                let current = rows
+                    .iter()
+                    .position(|row| row.action.is_some() && row.action == self.tab_menu_selected);
+                if let Some(index) =
+                    crate::ui::interaction::menu_selection(&indices, current, direction)
+                {
+                    self.tab_menu_selected = rows[index].action.clone();
+                    self.context_menu_pane_target = self
+                        .tab_menu_selected
+                        .as_ref()
+                        .and_then(TabMenuAction::pane_target);
+                    self.workspace_menu_scroll
+                        .scroll_to_item(self.context_menu_scroll_index(index));
+                }
+                cx.notify();
+            }
+            MenuKey::CloseSubmenu if submenu_open => self.dismiss_export_submenu(cx),
+            MenuKey::OpenSubmenu | MenuKey::Activate => {
+                let Some(action) = self.tab_menu_selected.clone() else {
+                    return;
+                };
+                if !rows.iter().any(|row| row.action.as_ref() == Some(&action)) {
+                    self.notify_error(self.t(crate::i18n::TextKey::Unavailable).to_owned(), cx);
+                    return;
+                }
+                if matches!(action, TabMenuAction::Export(..)) {
+                    if submenu_open {
+                        if matches!(key, MenuKey::Activate)
+                            && let Some(option) = self
+                                .resource_export_selected
+                                .and_then(|index| export_menu_options().get(index).copied())
+                        {
+                            self.activate_export_menu_option(
+                                &ExportMenuSource::Tab(tab_id),
+                                option,
+                                cx,
+                            );
+                        }
+                    } else {
+                        self.context_submenu = Some(ContextMenuKind::Export {
+                            source: ExportMenuSource::Tab(tab_id),
+                        });
+                        self.context_submenu_aim = None;
+                        self.context_submenu_hovered = false;
+                        self.resource_export_selected = Some(0);
+                        self.resource_export_scroll
+                            .scroll_to_item(self.context_menu_scroll_index(0));
+                        cx.notify();
+                    }
+                } else if matches!(key, MenuKey::Activate) && !submenu_open {
+                    self.activate_tab_menu_action(&tab_id, &action, window, cx);
+                }
+            }
+            MenuKey::Tab => self.close_context_menu(cx),
+            _ => {}
+        }
+    }
+
+    fn context_menu_scroll_index(&self, row: usize) -> usize {
+        let has_surface_highlight = self.styles.ui.base_spec.appearance.corners
+            != crate::style::UiCorners::Full
+            && self.styles.context_menu.menu_specular_highlight.a > 0.0;
+        row + usize::from(has_surface_highlight)
+    }
+
+    fn report_changed_resource_menu(&mut self, entry: &ResourceMenuEntry, cx: &mut Context<Self>) {
+        self.notify_error(
+            format!(
+                "{}: {}",
+                self.t(crate::i18n::TextKey::Unavailable),
+                self.resource_path_text(&entry.resource, false)
+            ),
+            cx,
+        );
+    }
+
+    pub(super) fn on_resource_menu_key_down(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::ui::interaction::{MenuKey, menu_key};
+
+        if self.dialog.is_some() {
+            return;
+        }
+        let Some(rows) = self.resource_menu_rows_for_current() else {
+            return;
+        };
+        let key = menu_key(event);
+        if matches!(key, MenuKey::Modified) {
+            self.close_context_menu(cx);
+            return;
+        }
+        if matches!(key, MenuKey::Escape) {
+            return;
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+        if self.context_menu_opacity_target == 0.0 {
+            return;
+        }
+        let submenu_open = matches!(
+            &self.context_submenu,
+            Some(ContextMenuKind::Export {
+                source: ExportMenuSource::Resource(_)
+            })
+        );
+        match key {
+            MenuKey::Move(direction) => {
+                if submenu_open {
+                    let indices: Vec<_> = (0..export_menu_options().len()).collect();
+                    self.resource_export_selected = crate::ui::interaction::menu_selection(
+                        &indices,
+                        self.resource_export_selected,
+                        direction,
+                    );
+                    if let Some(index) = self.resource_export_selected {
+                        self.resource_export_scroll
+                            .scroll_to_item(self.context_menu_scroll_index(index));
+                    }
+                } else {
+                    let indices: Vec<_> = rows
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, row)| row.entry.as_ref().map(|_| index))
+                        .collect();
+                    let current = rows.iter().position(|row| {
+                        row.entry.is_some() && row.entry == self.resource_menu_selected
+                    });
+                    if let Some(index) =
+                        crate::ui::interaction::menu_selection(&indices, current, direction)
+                    {
+                        self.resource_menu_selected = rows[index].entry.clone();
+                        self.workspace_menu_scroll
+                            .scroll_to_item(self.context_menu_scroll_index(index));
+                    }
+                }
+                cx.notify();
+            }
+            MenuKey::CloseSubmenu if submenu_open => {
+                self.context_submenu = None;
+                self.context_submenu_aim = None;
+                self.context_submenu_hovered = false;
+                self.resource_export_selected = None;
+                cx.notify();
+            }
+            MenuKey::OpenSubmenu | MenuKey::Activate => {
+                let Some(entry) = self.resource_menu_selected.clone() else {
+                    return;
+                };
+                if !rows.iter().any(|row| row.entry.as_ref() == Some(&entry)) {
+                    self.report_changed_resource_menu(&entry, cx);
+                    return;
+                }
+                if !self.validate_resource_menu(&entry.resource, entry.generation, cx) {
+                    return;
+                }
+                if entry.action == file_tree::ResourceMenuAction::Export {
+                    if submenu_open {
+                        if matches!(key, MenuKey::Activate)
+                            && let Some(option) = self
+                                .resource_export_selected
+                                .and_then(|index| export_menu_options().get(index).copied())
+                        {
+                            let source = ExportMenuSource::Resource(entry.resource);
+                            self.activate_export_menu_option(&source, option, cx);
+                        }
+                    } else {
+                        self.context_submenu = Some(ContextMenuKind::Export {
+                            source: ExportMenuSource::Resource(entry.resource),
+                        });
+                        self.context_submenu_aim = None;
+                        self.context_submenu_hovered = false;
+                        self.resource_export_selected = Some(0);
+                        self.resource_export_scroll
+                            .scroll_to_item(self.context_menu_scroll_index(0));
+                        cx.notify();
+                    }
+                } else if matches!(key, MenuKey::Activate) && !submenu_open {
+                    self.close_context_menu(cx);
+                    self.activate_resource_menu_entry(&entry, window, cx);
+                }
+            }
+            MenuKey::Tab => self.close_context_menu(cx),
+            _ => {}
+        }
+    }
+
+    fn menu_item_selected(&self, behavior: &MenuItemBehavior) -> bool {
+        match behavior {
+            MenuItemBehavior::Workspace(index) => self.workspace_menu_selected == Some(*index),
+            MenuItemBehavior::Resource(entry) => {
+                self.resource_menu_selected.as_ref() == Some(entry)
+            }
+            MenuItemBehavior::ResourceExport(index) => {
+                self.resource_export_selected == Some(*index)
+                    && matches!(self.context_submenu, Some(ContextMenuKind::Export { .. }))
+            }
+            MenuItemBehavior::Tab(action) => self.tab_menu_selected.as_ref() == Some(action),
+            MenuItemBehavior::DismissExport | MenuItemBehavior::PreserveExport => false,
+        }
+    }
+
+    fn select_menu_item(&mut self, behavior: &MenuItemBehavior, cx: &mut Context<Self>) {
+        let changed = match behavior {
+            MenuItemBehavior::Workspace(index) => {
+                let previous_target = self.context_menu_pane_target;
+                let changed = self.workspace_menu_selected != Some(*index);
+                self.workspace_menu_selected = Some(*index);
+                self.workspace_menu_action_selected = self
+                    .context_menu
+                    .as_ref()
+                    .and_then(|menu| workspace_menu_actions(&menu.kind, self))
+                    .and_then(|actions| actions.get(*index).cloned());
+                self.context_menu_pane_target = self
+                    .workspace_menu_action_selected
+                    .as_ref()
+                    .and_then(WorkspaceMenuAction::pane_target);
+                changed || previous_target != self.context_menu_pane_target
+            }
+            MenuItemBehavior::Resource(entry) => {
+                let changed = self.resource_menu_selected.as_ref() != Some(entry);
+                if changed {
+                    self.resource_menu_selected = Some(entry.clone());
+                    self.resource_export_selected = None;
+                }
+                changed
+            }
+            MenuItemBehavior::ResourceExport(index) => {
+                let changed = self.resource_export_selected != Some(*index);
+                self.resource_export_selected = Some(*index);
+                changed
+            }
+            MenuItemBehavior::Tab(action) => {
+                let previous_target = self.context_menu_pane_target;
+                let changed = self.tab_menu_selected.as_ref() != Some(action);
+                self.tab_menu_selected = Some(action.clone());
+                self.context_menu_pane_target = action.pane_target();
+                if changed {
+                    self.resource_export_selected = None;
+                }
+                changed || previous_target != self.context_menu_pane_target
+            }
+            MenuItemBehavior::DismissExport | MenuItemBehavior::PreserveExport => false,
+        };
+        if changed {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn on_workspace_menu_key_down(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::ui::interaction::{MenuKey, menu_key};
+
+        if self.dialog.is_some() {
+            return;
+        }
+        let Some(actions) = self
+            .context_menu
+            .as_ref()
+            .and_then(|menu| workspace_menu_actions(&menu.kind, self))
+        else {
+            return;
+        };
+        let key = menu_key(event);
+        if matches!(key, MenuKey::Modified) {
+            self.close_context_menu(cx);
+            return;
+        }
+        if matches!(key, MenuKey::Escape) {
+            return;
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+        if self.context_menu_opacity_target == 0.0 {
+            return;
+        }
+        match key {
+            MenuKey::Move(direction) => {
+                let indices: Vec<_> = (0..actions.len()).collect();
+                self.workspace_menu_selected = crate::ui::interaction::menu_selection(
+                    &indices,
+                    self.workspace_menu_selected,
+                    direction,
+                );
+                self.workspace_menu_action_selected = self
+                    .workspace_menu_selected
+                    .and_then(|index| actions.get(index).cloned());
+                self.context_menu_pane_target = self
+                    .workspace_menu_selected
+                    .and_then(|index| actions.get(index))
+                    .and_then(WorkspaceMenuAction::pane_target);
+                if let Some(index) = self.workspace_menu_selected {
+                    let has_surface_highlight = self.styles.ui.base_spec.appearance.corners
+                        != crate::style::UiCorners::Full
+                        && self.styles.context_menu.menu_specular_highlight.a > 0.0;
+                    let has_separator = index >= 4
+                        && self.context_menu.as_ref().is_some_and(|menu| {
+                            matches!(
+                                menu.kind,
+                                ContextMenuKind::SidebarSort { file_list: true }
+                                    | ContextMenuKind::Terminal { .. }
+                            )
+                        });
+                    let has_move_separator = index >= 8
+                        && self.context_menu.as_ref().is_some_and(|menu| {
+                            matches!(menu.kind, ContextMenuKind::Terminal { .. })
+                        });
+                    self.workspace_menu_scroll.scroll_to_item(
+                        index
+                            + usize::from(has_surface_highlight)
+                            + usize::from(has_separator)
+                            + usize::from(has_move_separator),
+                    );
+                }
+                cx.notify();
+            }
+            MenuKey::Activate => {
+                if let Some(action) = self.workspace_menu_action_selected.clone() {
+                    if !actions.contains(&action) {
+                        self.notify_error(self.t(crate::i18n::TextKey::Unavailable).to_owned(), cx);
+                        return;
+                    }
+                    self.close_context_menu(cx);
+                    action.activate(self, window, cx);
+                }
+            }
+            MenuKey::Tab => self.close_context_menu(cx),
+            _ => {}
+        }
+    }
+
     fn render_table_structure_menu(
         &self,
         selection: TableMenuSelection,
@@ -1266,6 +2875,38 @@ impl EditorView {
         self.selection_toolbar_menu_hover = SelectionToolbarMenuHover::default();
         self.table_adjustment_menu = TableAdjustmentMenu::default();
         self.context_menu = Some(menu);
+        self.generic_menu = GenericMenuState::default();
+        if self.context_menu.as_ref().is_some_and(|menu| {
+            matches!(
+                menu.kind,
+                ContextMenuKind::Format
+                    | ContextMenuKind::FormatHeading
+                    | ContextMenuKind::FormatMore
+                    | ContextMenuKind::Table { .. }
+                    | ContextMenuKind::TableBorder { .. }
+                    | ContextMenuKind::TableResize { .. }
+            ) && self.slash_menu_start.is_none()
+        }) {
+            self.generic_menu.origin = Some(GenericMenuOrigin {
+                pane: self.current_pane_id(),
+                tab: self.active_tab_id.clone(),
+                path: self.current_file_path.clone(),
+                source: Arc::from(self.buffer.text()),
+                selection: self.cursor.selection_range(),
+                line: self.line_format_toolbar_line,
+                cells: self.table_cell_selection.clone(),
+                border: self.table_handles.selection.clone(),
+                generation: self.remote_generation,
+            });
+        }
+        self.workspace_menu_selected = None;
+        self.format_toolbar_menu_origin = None;
+        self.workspace_menu_action_selected = None;
+        self.workspace_menu_scroll = ScrollHandle::new();
+        self.resource_menu_selected = None;
+        self.tab_menu_selected = None;
+        self.resource_export_selected = None;
+        self.resource_export_scroll = ScrollHandle::new();
         self.context_submenu = None;
         self.context_submenu_aim = None;
         self.context_submenu_hovered = false;
@@ -1363,6 +3004,13 @@ impl EditorView {
     }
 
     fn finish_close_context_menu(&mut self, cx: &mut Context<Self>) {
+        self.generic_menu = GenericMenuState::default();
+        self.workspace_menu_selected = None;
+        self.format_toolbar_menu_origin = None;
+        self.workspace_menu_action_selected = None;
+        self.resource_menu_selected = None;
+        self.tab_menu_selected = None;
+        self.resource_export_selected = None;
         self.selection_toolbar_menu_hover = SelectionToolbarMenuHover::default();
         self.table_adjustment_menu = TableAdjustmentMenu::default();
         let had_menu = self.context_menu.take().is_some();
@@ -2245,14 +3893,13 @@ impl EditorView {
         );
     }
 
-    fn render_file_tree_resource_context_menu(
+    fn file_tree_resource_menu_rows(
         &self,
         resource: moeka_fs::path::ResourcePath,
         is_dir: bool,
         is_root: bool,
         generation: u64,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    ) -> Vec<ResourceMenuRow> {
         use super::file_tree::ResourceMenuAction as Action;
         let remote = resource.filesystem != moeka_fs::path::FilesystemId::Local;
         let is_root = is_root
@@ -2273,9 +3920,10 @@ impl EditorView {
             .cloned()
             .collect::<Vec<_>>();
         let starred = star_paths.iter().all(|path| self.resource_is_starred(path));
-        let paste_count = self
+        let clipboard = self
             .resource_clipboard_contents()
-            .map_or(0, |clip| clip.resources.len());
+            .map(|clip| (clip.resources, clip.is_cut));
+        let paste_count = clipboard.as_ref().map_or(0, |(paths, _)| paths.len());
         let markdown = resource
             .path
             .file_name()
@@ -2292,17 +3940,10 @@ impl EditorView {
         .into_iter()
         .map(|action| {
             if action == Action::Separator {
-                return self.render_context_menu_separator();
-            }
-            if action == Action::Export {
-                return self.render_format_submenu_trigger_item(
-                    self.t(crate::i18n::TextKey::Export),
-                    None,
-                    ContextMenuKind::Export {
-                        source: ExportMenuSource::Resource(resource.clone()),
-                    },
-                    cx,
-                );
+                return ResourceMenuRow {
+                    entry: None,
+                    label: String::new(),
+                };
             }
             let key = match action {
                 Action::NewFile => crate::i18n::TextKey::NewFile,
@@ -2325,6 +3966,7 @@ impl EditorView {
                 Action::Expand => crate::i18n::TextKey::ExpandAllDirectories,
                 Action::Reveal => crate::i18n::TextKey::RevealInFinder,
                 Action::CloseWorkspace => crate::i18n::TextKey::CloseFolder,
+                Action::Export => crate::i18n::TextKey::Export,
                 _ => crate::i18n::TextKey::NewFile,
             };
             let label = match action {
@@ -2342,26 +3984,79 @@ impl EditorView {
                 Action::Paste => self.sidebar_counted_label(self.t(key), paste_count),
                 _ => self.t(key).to_string(),
             };
-            let resource = resource.clone();
-            let paths = if action == Action::Star {
+            let action_paths = if action == Action::Star {
                 star_paths.clone()
             } else {
                 paths.clone()
             };
-            self.render_context_menu_item(
-                &label,
-                matches!(action, Action::Delete | Action::Disconnect),
-                cx,
-                move |this, window, cx| {
-                    if this.validate_resource_menu(&resource, generation, cx) {
-                        this.perform_resource_menu_action(
-                            action, &resource, &paths, is_dir, window, cx,
-                        );
-                    }
-                },
-            )
+            ResourceMenuRow {
+                entry: Some(ResourceMenuEntry {
+                    action,
+                    resource: resource.clone(),
+                    paths: action_paths,
+                    is_dir,
+                    generation,
+                    starred: action == Action::Star && starred,
+                    clipboard: (action == Action::Paste)
+                        .then(|| clipboard.clone())
+                        .flatten(),
+                    starred_workspace: None,
+                }),
+                label,
+            }
         })
         .collect()
+    }
+
+    fn render_file_tree_resource_context_menu(
+        &self,
+        resource: moeka_fs::path::ResourcePath,
+        is_dir: bool,
+        is_root: bool,
+        generation: u64,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        self.render_resource_menu_rows(
+            self.file_tree_resource_menu_rows(resource, is_dir, is_root, generation),
+            cx,
+        )
+    }
+
+    fn render_resource_menu_rows(
+        &self,
+        rows: Vec<ResourceMenuRow>,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        use super::file_tree::ResourceMenuAction as Action;
+        rows.into_iter()
+            .map(|row| {
+                let Some(entry) = row.entry else {
+                    return self.render_context_menu_separator();
+                };
+                if entry.action == Action::Export {
+                    return self.render_format_submenu_trigger_item_with_resource(
+                        &row.label,
+                        ContextMenuKind::Export {
+                            source: ExportMenuSource::Resource(entry.resource.clone()),
+                        },
+                        entry,
+                        cx,
+                    );
+                }
+                let behavior = MenuItemBehavior::Resource(entry.clone());
+                self.render_context_menu_item_with_behavior(
+                    &row.label,
+                    matches!(entry.action, Action::Delete | Action::Disconnect),
+                    behavior,
+                    cx,
+                    move |this, window, cx| {
+                        if this.validate_resource_menu(&entry.resource, entry.generation, cx) {
+                            this.activate_resource_menu_entry(&entry, window, cx);
+                        }
+                    },
+                )
+            })
+            .collect()
     }
 
     pub(crate) fn open_format_context_menu(
@@ -2916,9 +4611,11 @@ impl EditorView {
             self.finish_close_context_menu(cx);
             self.context_menu_opacity = 0.0;
             self.context_menu_opacity_target = 0.0;
+            self.restore_context_menu_focus_later(cx);
             return;
         }
         self.animate_context_menu_opacity(0.0, true, cx);
+        self.restore_context_menu_focus_later(cx);
     }
 
     /// Dismisses without the fade-out. The slash menu must use this: during a
@@ -2930,6 +4627,7 @@ impl EditorView {
         self.context_menu_opacity = 0.0;
         self.context_menu_opacity_target = 0.0;
         self.finish_close_context_menu(cx);
+        self.restore_context_menu_focus_later(cx);
     }
 
     pub(crate) fn sync_wiki_link_menu(&mut self, cx: &mut Context<Self>) {
@@ -3565,8 +5263,8 @@ impl EditorView {
         &self,
         label: &str,
         target: (PaneId, Option<SplitDirection>),
+        item: AnyElement,
         cx: &mut Context<Self>,
-        handler: impl Fn(&mut Self, &mut gpui::Window, &mut Context<Self>) + 'static,
     ) -> AnyElement {
         div()
             .id(SharedString::from(format!("pane-menu-target-{label}")))
@@ -3584,71 +5282,8 @@ impl EditorView {
                     cx.notify();
                 }
             }))
-            .child(self.render_context_menu_item(label, false, cx, handler))
+            .child(item)
             .into_any_element()
-    }
-
-    fn append_tab_pane_context_menu_items(
-        &self,
-        items: &mut Vec<AnyElement>,
-        tab_id: &str,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(source_pane) = self.pane_id_for_tab(tab_id) else {
-            return;
-        };
-        items.push(self.render_context_menu_separator());
-        for (label, direction) in [
-            (
-                self.t(crate::i18n::TextKey::SplitTabLeft),
-                SplitDirection::Left,
-            ),
-            (
-                self.t(crate::i18n::TextKey::SplitTabRight),
-                SplitDirection::Right,
-            ),
-            (self.t(crate::i18n::TextKey::SplitTabUp), SplitDirection::Up),
-            (
-                self.t(crate::i18n::TextKey::SplitTabDown),
-                SplitDirection::Down,
-            ),
-        ] {
-            let id = tab_id.to_string();
-            items.push(self.render_context_menu_pane_item(
-                label,
-                (source_pane, Some(direction)),
-                cx,
-                move |this, _, cx| {
-                    this.close_context_menu(cx);
-                    this.split_pane_with_tab(source_pane, direction, &id, cx);
-                },
-            ));
-        }
-
-        let target_panes = self
-            .pane_layout
-            .leaf_ids()
-            .into_iter()
-            .enumerate()
-            .filter(|(_, pane_id)| *pane_id != source_pane)
-            .collect::<Vec<_>>();
-        if target_panes.is_empty() {
-            return;
-        }
-        items.push(self.render_context_menu_separator());
-        for (index, target_pane) in target_panes {
-            let id = tab_id.to_string();
-            let label = crate::i18n::move_tab_to_pane_label(self.ui_language, index + 1);
-            items.push(self.render_context_menu_pane_item(
-                &label,
-                (target_pane, None),
-                cx,
-                move |this, _, cx| {
-                    this.close_context_menu(cx);
-                    this.move_tab_to_pane(&id, target_pane, None, cx);
-                },
-            ));
-        }
     }
 
     fn render_chat_attachment_item(
@@ -3694,6 +5329,7 @@ impl EditorView {
                 },
             );
         }
+        self.count_generic_menu_row();
         let row = crate::ui::list::list_item(
             self.styles.menu_item(false),
             crate::style::ControlState {
@@ -3726,11 +5362,29 @@ impl EditorView {
         cx: &mut Context<Self>,
         handler: impl Fn(&mut Self, &mut gpui::Window, &mut Context<Self>) + 'static,
     ) -> AnyElement {
+        self.render_context_menu_item_with_behavior(
+            label,
+            is_destructive,
+            MenuItemBehavior::DismissExport,
+            cx,
+            handler,
+        )
+    }
+
+    fn render_context_menu_item_with_behavior(
+        &self,
+        label: &str,
+        is_destructive: bool,
+        behavior: MenuItemBehavior,
+        cx: &mut Context<Self>,
+        handler: impl Fn(&mut Self, &mut gpui::Window, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
         if let Some(icon_path) = self.context_menu_icon_path(label) {
-            return self.render_context_menu_item_with_icon(
+            return self.render_context_menu_item_with_icon_behavior(
                 label,
                 icon_path,
                 is_destructive,
+                behavior,
                 cx,
                 handler,
             );
@@ -3745,13 +5399,23 @@ impl EditorView {
             icon_styles.menu_item_action_gap_px,
         );
         let icon_col_w = self.scaled(icon_col_w);
-        crate::ui::list::list_item(
+        let handler = self.shared_menu_handler(handler);
+        let keyboard_handler = handler.clone();
+        let item = crate::ui::list::list_item(
             self.styles.menu_item(is_destructive),
-            Default::default(),
+            crate::style::ControlState {
+                selected: self.menu_item_selected(&behavior),
+                ..Default::default()
+            },
             self.ui_scale,
         )
         .id(item_id)
         .debug_selector(move || debug_id.to_string())
+        .on_hover(cx.listener(move |this, hovered, _, cx| {
+            if *hovered {
+                this.select_menu_item(&behavior, cx);
+            }
+        }))
         .child(
             div()
                 .w(px(icon_col_w))
@@ -3775,7 +5439,15 @@ impl EditorView {
                 handler(this, window, cx);
             }),
         )
-        .into_any_element()
+        .into_any_element();
+        self.register_generic_menu_item(
+            item,
+            GenericMenuAction::Activate(Rc::new(move |this, window, cx| {
+                this.close_context_menu(cx);
+                keyboard_handler(this, window, cx);
+            })),
+            cx,
+        )
     }
 
     fn render_context_menu_item_with_icon(
@@ -3790,7 +5462,7 @@ impl EditorView {
             label,
             icon_path,
             is_destructive,
-            true,
+            MenuItemBehavior::DismissExport,
             cx,
             handler,
         )
@@ -3801,10 +5473,14 @@ impl EditorView {
         label: &str,
         icon_path: &'static str,
         is_destructive: bool,
-        dismiss_export_submenu: bool,
+        behavior: MenuItemBehavior,
         cx: &mut Context<Self>,
         handler: impl Fn(&mut Self, &mut gpui::Window, &mut Context<Self>) + 'static,
     ) -> AnyElement {
+        let dismiss_export_submenu = !matches!(
+            &behavior,
+            MenuItemBehavior::PreserveExport | MenuItemBehavior::ResourceExport(_)
+        );
         let multiline_label = label.contains('\n');
         let ms = &self.styles.context_menu;
         let icon_styles = &self.styles.context_menu;
@@ -3821,59 +5497,81 @@ impl EditorView {
         if multiline_label {
             item_style.control.height_px *= 1.5;
         }
-        crate::ui::list::list_item(item_style, Default::default(), self.ui_scale)
-            .when(multiline_label, |item| {
-                item.h_auto()
-                    .min_h(px(self.scaled(item_style.control.height_px)))
-            })
-            .id(item_id)
-            .child(
-                div()
-                    .w(px(icon_col_w))
-                    .h(px(icon_col_w))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        svg()
-                            .path(icon_path)
-                            .size(px(icon_size))
-                            .text_color(icon_styles.menu_item_action_icon_color),
-                    ),
-            )
-            .debug_selector(move || debug_id.to_string())
-            .child(if multiline_label {
-                div()
-                    .min_w(px(0.0))
-                    .flex_1()
-                    .whitespace_normal()
-                    .line_height(px(self.scaled(item_style.control.font_size_px * 1.2)))
-                    .child(label.to_string())
-                    .into_any_element()
-            } else {
-                label.to_string().into_any_element()
-            })
-            .when(dismiss_export_submenu, |this| {
-                this.on_mouse_move(cx.listener(|this, _, _, cx| {
-                    this.dismiss_export_submenu(cx);
-                    if this.table_adjustment_menu.popup_table.take().is_some() {
-                        this.table_size_hover = None;
-                        cx.notify();
-                    }
-                }))
-            })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _event, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    this.suppress_editor_mouse_up_for_current_menu_event(cx);
-                    this.close_context_menu(cx);
-                    handler(this, window, cx);
-                }),
-            )
-            .into_any_element()
+        let handler = self.shared_menu_handler(handler);
+        let keyboard_handler = handler.clone();
+        let item = crate::ui::list::list_item(
+            item_style,
+            crate::style::ControlState {
+                selected: self.menu_item_selected(&behavior),
+                ..Default::default()
+            },
+            self.ui_scale,
+        )
+        .when(multiline_label, |item| {
+            item.h_auto()
+                .min_h(px(self.scaled(item_style.control.height_px)))
+        })
+        .id(item_id)
+        .child(
+            div()
+                .w(px(icon_col_w))
+                .h(px(icon_col_w))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .child(
+                    svg()
+                        .path(icon_path)
+                        .size(px(icon_size))
+                        .text_color(icon_styles.menu_item_action_icon_color),
+                ),
+        )
+        .debug_selector(move || debug_id.to_string())
+        .on_hover(cx.listener(move |this, hovered, _, cx| {
+            if *hovered {
+                this.select_menu_item(&behavior, cx);
+            }
+        }))
+        .child(if multiline_label {
+            div()
+                .min_w(px(0.0))
+                .flex_1()
+                .whitespace_normal()
+                .line_height(px(self.scaled(item_style.control.font_size_px * 1.2)))
+                .child(label.to_string())
+                .into_any_element()
+        } else {
+            label.to_string().into_any_element()
+        })
+        .when(dismiss_export_submenu, |this| {
+            this.on_mouse_move(cx.listener(|this, _, _, cx| {
+                this.dismiss_export_submenu(cx);
+                if this.table_adjustment_menu.popup_table.take().is_some() {
+                    this.table_size_hover = None;
+                    cx.notify();
+                }
+            }))
+        })
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _event, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+                this.suppress_editor_mouse_up_for_current_menu_event(cx);
+                this.close_context_menu(cx);
+                handler(this, window, cx);
+            }),
+        )
+        .into_any_element();
+        self.register_generic_menu_item(
+            item,
+            GenericMenuAction::Activate(Rc::new(move |this, window, cx| {
+                this.close_context_menu(cx);
+                keyboard_handler(this, window, cx);
+            })),
+            cx,
+        )
     }
 
     fn dismiss_export_submenu(&mut self, cx: &mut Context<Self>) {
@@ -3881,6 +5579,7 @@ impl EditorView {
             self.context_submenu = None;
             self.context_submenu_aim = None;
             self.context_submenu_hovered = false;
+            self.resource_export_selected = None;
             cx.notify();
         }
     }
@@ -3889,6 +5588,7 @@ impl EditorView {
         &self,
         label: &str,
         is_active: bool,
+        workspace_index: usize,
         cx: &mut Context<Self>,
         handler: impl Fn(&mut Self, &mut gpui::Window, &mut Context<Self>) + 'static,
     ) -> AnyElement {
@@ -3898,11 +5598,19 @@ impl EditorView {
         let debug_id = item_id.clone();
         crate::ui::list::list_item(
             self.styles.menu_item(false),
-            Default::default(),
+            crate::style::ControlState {
+                selected: self.workspace_menu_selected == Some(workspace_index),
+                ..Default::default()
+            },
             self.ui_scale,
         )
         .id(item_id)
         .debug_selector(move || debug_id.to_string())
+        .on_hover(cx.listener(move |this, hovered, _, cx| {
+            if *hovered {
+                this.select_menu_item(&MenuItemBehavior::Workspace(workspace_index), cx);
+            }
+        }))
         .child(
             div()
                 .w(px(icon_size))
@@ -3936,12 +5644,13 @@ impl EditorView {
 
     fn render_front_matter_type_choice_item(
         &self,
-        target: front_matter::FrontMatterType,
+        choice: (usize, front_matter::FrontMatterType),
         is_active: bool,
         disabled_reason: Option<&'static str>,
         cx: &mut Context<Self>,
         handler: impl Fn(&mut Self, &mut Context<Self>) + 'static,
     ) -> AnyElement {
+        let (index, target) = choice;
         let ms = &self.styles.context_menu;
         let icon_styles = &self.styles.context_menu;
         let enabled = disabled_reason.is_none();
@@ -3955,15 +5664,25 @@ impl EditorView {
         let mut row_style = ms.item();
         row_style.control.gap_px = gap;
         row_style.control.disabled_opacity = 1.0;
+        let item_id = format!("front-matter-type-{target:?}");
+        let debug_id = item_id.clone();
         let item = crate::ui::list::list_item(
             row_style,
             crate::style::ControlState {
                 disabled: !enabled,
+                selected: self.workspace_menu_selected == Some(index),
                 ..Default::default()
             },
             self.ui_scale,
         )
-        .id(SharedString::from(format!("front-matter-type-{target:?}")))
+        .id(SharedString::from(item_id))
+        .debug_selector(move || debug_id.clone())
+        .on_hover(cx.listener(move |this, hovered, _, cx| {
+            if enabled && *hovered && this.workspace_menu_selected != Some(index) {
+                this.workspace_menu_selected = Some(index);
+                cx.notify();
+            }
+        }))
         .child(
             div()
                 .w(px(self.scaled(icon_col_w)))
@@ -4091,7 +5810,9 @@ impl EditorView {
             text_color: ms.menu_shortcut_text_color,
             gap_px: self.scaled(ms.menu_shortcut_gap_px),
         };
-        crate::ui::list::list_item(
+        let handler = self.shared_menu_handler(handler);
+        let keyboard_handler = handler.clone();
+        let item = crate::ui::list::list_item(
             self.styles.format_menu_item(is_active),
             crate::style::ControlState {
                 selected: is_selected,
@@ -4166,7 +5887,8 @@ impl EditorView {
                 handler(this, window, cx);
             }),
         )
-        .into_any_element()
+        .into_any_element();
+        self.register_generic_menu_item(item, GenericMenuAction::Activate(keyboard_handler), cx)
     }
 
     fn render_format_submenu_trigger_item(
@@ -4174,6 +5896,39 @@ impl EditorView {
         label: &str,
         icon_path: Option<&'static str>,
         submenu_kind: ContextMenuKind,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.render_format_submenu_trigger_item_with_selection(
+            label,
+            icon_path,
+            submenu_kind,
+            None,
+            cx,
+        )
+    }
+
+    fn render_format_submenu_trigger_item_with_resource(
+        &self,
+        label: &str,
+        submenu_kind: ContextMenuKind,
+        entry: ResourceMenuEntry,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.render_format_submenu_trigger_item_with_selection(
+            label,
+            None,
+            submenu_kind,
+            Some(MenuItemBehavior::Resource(entry)),
+            cx,
+        )
+    }
+
+    fn render_format_submenu_trigger_item_with_selection(
+        &self,
+        label: &str,
+        icon_path: Option<&'static str>,
+        submenu_kind: ContextMenuKind,
+        selection: Option<MenuItemBehavior>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let ms = &self.styles.context_menu;
@@ -4205,6 +5960,9 @@ impl EditorView {
             self.styles.menu_item(false),
             crate::style::ControlState {
                 open: is_open,
+                selected: selection
+                    .as_ref()
+                    .is_some_and(|selection| self.menu_item_selected(selection)),
                 ..Default::default()
             },
             self.ui_scale,
@@ -4242,7 +6000,11 @@ impl EditorView {
         )
         .on_mouse_move({
             let submenu_kind = submenu_kind.clone();
+            let selection = selection.clone();
             cx.listener(move |this, event: &MouseMoveEvent, _window, cx| {
+                if let Some(selection) = &selection {
+                    this.select_menu_item(selection, cx);
+                }
                 this.context_submenu_aim = Some(ContextSubmenuAim {
                     origin: event.position,
                 });
@@ -4258,6 +6020,9 @@ impl EditorView {
             let submenu_kind = submenu_kind.clone();
             cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
                 cx.stop_propagation();
+                if let Some(selection) = &selection {
+                    this.select_menu_item(selection, cx);
+                }
                 this.context_submenu_aim = Some(ContextSubmenuAim {
                     origin: event.position,
                 });
@@ -4281,6 +6046,11 @@ impl EditorView {
             })
             .child(row)
             .into_any_element();
+        let trigger = self.register_generic_menu_item(
+            trigger,
+            GenericMenuAction::Submenu(submenu_kind.clone()),
+            cx,
+        );
         if matches!(submenu_kind, ContextMenuKind::Table { .. }) {
             SelectionToolbarHoverRegion {
                 child: trigger,
@@ -4295,181 +6065,200 @@ impl EditorView {
     }
 
     fn render_context_menu_separator(&self) -> AnyElement {
+        self.count_generic_menu_row();
         crate::ui::surface::separator(self.styles.context_menu.separator(), 1.0).into_any_element()
     }
 
-    fn render_starred_sidebar_context_menu(
-        &self,
-        path: PathBuf,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let mut items: Vec<AnyElement> = Vec::new();
-
-        if is_markdown_file(&path) {
-            items.push(self.render_format_submenu_trigger_item(
-                self.t(crate::i18n::TextKey::Export),
-                None,
-                ContextMenuKind::Export {
-                    source: ExportMenuSource::Resource(moeka_fs::path::ResourcePath::local(&path)),
-                },
-                cx,
-            ));
-            items.push(self.render_context_menu_separator());
-        }
-
-        {
-            let context_paths = self.sidebar_context_paths(&path);
-            let context_count = context_paths.len();
-            let unstar_label =
-                self.sidebar_counted_label(self.t(crate::i18n::TextKey::Unstar), context_count);
-            items.push(self.render_context_menu_item(
-                &unstar_label,
-                false,
-                cx,
-                move |this, _, cx| {
-                    let mut changed = false;
-                    for starred_path in &context_paths {
-                        let normalized = Self::normalize_sidebar_path(starred_path);
-                        changed |= this
-                            .app_settings
-                            .remove_starred_file(&this.active_starred_workspace_key(), &normalized);
-                    }
-                    if changed {
-                        this.app_settings.save();
-                    }
-                    this.context_menu = None;
-                    cx.notify();
-                },
-            ));
-        }
-        items.push(self.render_context_menu_separator());
-
-        if self.selected_sidebar_paths.len() <= 1 {
-            let rename_path = path.clone();
-            items.push(self.render_context_menu_item(
-                self.t(crate::i18n::TextKey::Rename),
-                false,
-                cx,
-                move |this, window, cx| {
-                    this.start_starred_rename(rename_path.clone(), window, cx);
-                },
-            ));
-        }
-        {
-            let context_paths = self.sidebar_context_paths(&path);
-            let context_count = context_paths.len();
-            let delete_label = if context_count > 1 {
-                crate::i18n::delete_items_label(self.ui_language, context_count)
+    fn count_generic_menu_row(&self) {
+        if self.generic_menu_active() {
+            let row = if self.generic_menu.rendering_submenu.get() {
+                &self.generic_menu.submenu_row
             } else {
-                self.t(crate::i18n::TextKey::Delete).to_string()
+                &self.generic_menu.main_row
             };
-            items.push(self.render_context_menu_item(
-                &delete_label,
-                true,
-                cx,
-                move |this, _, cx| {
-                    this.show_sidebar_delete_dialog(context_paths.clone(), cx);
-                },
-            ));
+            row.set(row.get() + 1);
         }
-        items.push(self.render_context_menu_separator());
+    }
 
-        {
-            let context_paths = self.sidebar_context_paths(&path);
-            let context_count = context_paths.len();
-            let cut_paths = context_paths
-                .iter()
-                .map(|path| Self::normalize_sidebar_path(path))
-                .collect::<Vec<_>>();
-            let copy_paths = cut_paths.clone();
-            let cut_label =
-                self.sidebar_counted_label(self.t(crate::i18n::TextKey::Cut), context_count);
-            let copy_label =
-                self.sidebar_counted_label(self.t(crate::i18n::TextKey::Copy), context_count);
-            items.push(
-                self.render_context_menu_item(&cut_label, false, cx, move |this, _, cx| {
-                    this.set_local_file_tree_clipboard(FileClipboard {
-                        paths: cut_paths.clone(),
-                        is_cut: true,
-                    });
-                    this.context_menu = None;
-                    cx.notify();
+    fn starred_sidebar_menu_rows(&self, path: &Path) -> Vec<ResourceMenuRow> {
+        use crate::i18n::TextKey;
+        use file_tree::ResourceMenuAction as Action;
+
+        let paths = self.sidebar_context_paths(path);
+        let count = paths.len();
+        let resource = moeka_fs::path::ResourcePath::local(path);
+        let resources: Vec<_> = paths
+            .iter()
+            .map(|path| moeka_fs::path::ResourcePath::local(path))
+            .collect();
+        let clipboard = self.file_clipboard.as_ref().map(|clipboard| {
+            (
+                clipboard
+                    .paths
+                    .iter()
+                    .map(|path| moeka_fs::path::ResourcePath::local(path))
+                    .collect(),
+                clipboard.is_cut,
+            )
+        });
+        let workspace = self.active_starred_workspace_key();
+        let mut rows = Vec::new();
+        let mut add = |action, label: String| {
+            rows.push(ResourceMenuRow {
+                entry: Some(ResourceMenuEntry {
+                    action,
+                    resource: resource.clone(),
+                    paths: resources.clone(),
+                    is_dir: false,
+                    generation: self.remote_generation,
+                    starred: action == Action::Star,
+                    clipboard: if action == Action::Paste {
+                        clipboard.clone()
+                    } else {
+                        None
+                    },
+                    starred_workspace: Some(workspace.clone()),
                 }),
+                label,
+            });
+        };
+        if is_markdown_file(path) {
+            add(Action::Export, self.t(TextKey::Export).to_owned());
+            add(Action::Separator, String::new());
+        }
+        add(
+            Action::Star,
+            self.sidebar_counted_label(self.t(TextKey::Unstar), count),
+        );
+        add(Action::Separator, String::new());
+        if self.selected_sidebar_paths.len() <= 1 {
+            add(Action::Rename, self.t(TextKey::Rename).to_owned());
+        }
+        add(
+            Action::Delete,
+            if count > 1 {
+                crate::i18n::delete_items_label(self.ui_language, count)
+            } else {
+                self.t(TextKey::Delete).to_owned()
+            },
+        );
+        add(Action::Separator, String::new());
+        for (action, key) in [(Action::Cut, TextKey::Cut), (Action::Copy, TextKey::Copy)] {
+            add(action, self.sidebar_counted_label(self.t(key), count));
+        }
+        if let Some(clipboard) = &self.file_clipboard {
+            let count = Self::filter_nested_paths(&clipboard.paths.iter().cloned().collect()).len();
+            add(
+                Action::Paste,
+                self.sidebar_counted_label(self.t(TextKey::Paste), count),
             );
-            items.push(self.render_context_menu_item(
-                &copy_label,
-                false,
-                cx,
-                move |this, _, cx| {
-                    this.set_local_file_tree_clipboard(FileClipboard {
-                        paths: copy_paths.clone(),
-                        is_cut: false,
-                    });
-                    this.context_menu = None;
-                    cx.notify();
-                },
-            ));
         }
-        if self.file_clipboard.is_some() {
-            let parent_dir = path
-                .parent()
-                .map(PathBuf::from)
-                .unwrap_or_else(|| self.sidebar_root.clone());
-            let paste_count = self
-                .file_clipboard
+        add(Action::Separator, String::new());
+        for (action, key, relative) in [
+            (Action::CopyPath, TextKey::CopyPath, false),
+            (Action::CopyRelativePath, TextKey::CopyRelativePath, true),
+        ] {
+            if self.sidebar_paths_copy_text(path, relative).is_some() {
+                add(action, self.t(key).to_owned());
+            }
+        }
+        add(Action::Separator, String::new());
+        add(Action::Reveal, self.t(TextKey::RevealInFinder).to_owned());
+        for row in &mut rows {
+            if row
+                .entry
                 .as_ref()
-                .map(|clipboard| {
-                    Self::filter_nested_paths(&clipboard.paths.iter().cloned().collect()).len()
-                })
-                .unwrap_or(0);
-            let paste_label =
-                self.sidebar_counted_label(self.t(crate::i18n::TextKey::Paste), paste_count);
-            items.push(self.render_context_menu_item(
-                &paste_label,
-                false,
-                cx,
-                move |this, _, cx| {
-                    this.paste_into_dir(parent_dir.clone(), cx);
-                },
-            ));
+                .is_some_and(|entry| entry.action == Action::Separator)
+            {
+                row.entry = None;
+            }
         }
-        items.push(self.render_context_menu_separator());
+        rows
+    }
 
-        if let Some(copy_path_text) = self.sidebar_paths_copy_text(&path, false) {
-            items.push(self.render_context_menu_item(
-                self.t(crate::i18n::TextKey::CopyPath),
-                false,
+    fn activate_resource_menu_entry(
+        &mut self,
+        entry: &ResourceMenuEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(workspace) = &entry.starred_workspace else {
+            self.perform_resource_menu_action(
+                entry.action,
+                &entry.resource,
+                &entry.paths,
+                entry.is_dir,
+                window,
                 cx,
-                move |this, _, cx| {
-                    this.copy_text_to_clipboard(copy_path_text.clone(), cx);
-                },
-            ));
-        }
-        if let Some(copy_relative_path_text) = self.sidebar_paths_copy_text(&path, true) {
-            items.push(self.render_context_menu_item(
-                self.t(crate::i18n::TextKey::CopyRelativePath),
-                false,
-                cx,
-                move |this, _, cx| {
-                    this.copy_text_to_clipboard(copy_relative_path_text.clone(), cx);
-                },
-            ));
-        }
-        items.push(self.render_context_menu_separator());
-
+            );
+            return;
+        };
+        let Ok(path) = entry.resource.local_path() else {
+            self.report_changed_resource_menu(entry, cx);
+            return;
+        };
+        if self.active_starred_workspace_key() != *workspace
+            || !self
+                .starred_sidebar_menu_rows(&path)
+                .iter()
+                .any(|row| row.entry.as_ref() == Some(entry))
         {
-            let reveal_paths = self.sidebar_context_paths(&path);
-            items.push(self.render_context_menu_item(
-                self.t(crate::i18n::TextKey::RevealInFinder),
-                false,
-                cx,
-                move |this, _, cx| {
-                    this.reveal_paths_in_file_manager(&reveal_paths, cx);
-                },
-            ));
+            self.report_changed_resource_menu(entry, cx);
+            return;
         }
-
-        items
+        let paths = match entry
+            .paths
+            .iter()
+            .map(|path| path.local_path())
+            .collect::<Result<Vec<_>, _>>()
+        {
+            Ok(paths) => paths,
+            Err(_) => {
+                self.report_changed_resource_menu(entry, cx);
+                return;
+            }
+        };
+        use file_tree::ResourceMenuAction as Action;
+        match entry.action {
+            Action::Star => {
+                let mut changed = false;
+                for path in &paths {
+                    changed |= self
+                        .app_settings
+                        .remove_starred_file(workspace, &Self::normalize_sidebar_path(path));
+                }
+                if changed {
+                    self.app_settings.save();
+                }
+            }
+            Action::Rename => self.start_starred_rename(path, window, cx),
+            Action::Delete => self.show_sidebar_delete_dialog(paths, cx),
+            Action::Cut | Action::Copy => self.set_local_file_tree_clipboard(FileClipboard {
+                paths: paths
+                    .iter()
+                    .map(|path| Self::normalize_sidebar_path(path))
+                    .collect(),
+                is_cut: entry.action == Action::Cut,
+            }),
+            Action::Paste => self.paste_into_dir(
+                path.parent()
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| self.sidebar_root.clone()),
+                cx,
+            ),
+            Action::CopyPath | Action::CopyRelativePath => {
+                if let Some(text) =
+                    self.sidebar_paths_copy_text(&path, entry.action == Action::CopyRelativePath)
+                {
+                    self.copy_text_to_clipboard(text, cx);
+                } else {
+                    self.report_changed_resource_menu(entry, cx);
+                }
+            }
+            Action::Reveal => self.reveal_paths_in_file_manager(&paths, cx),
+            _ => self.report_changed_resource_menu(entry, cx),
+        }
+        cx.notify();
     }
 
     fn render_heading_context_menu(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -4668,7 +6457,7 @@ impl EditorView {
                             is_active,
                             interactive,
                             cx,
-                            move |this, cx| this.execute_format_menu_action(action, cx),
+                            move |this, _, cx| this.execute_format_menu_action(action, cx),
                         ))
                     }
                 };
@@ -4684,12 +6473,20 @@ impl EditorView {
             let trigger_bounds = Rc::new(Cell::new(None::<Bounds<Pixels>>));
             let click_bounds = trigger_bounds.clone();
             let label = crate::i18n::table_adjustment_label(self.ui_language, false);
-            let row = crate::ui::list::list_item(
-                self.styles.format_footer_row(),
-                Default::default(),
-                self.ui_scale,
+            let row = crate::ui::interaction::focusable_control(
+                crate::ui::list::list_item(
+                    self.styles.format_footer_row(),
+                    Default::default(),
+                    self.ui_scale,
+                )
+                .id("format-toolbar-table-adjustment"),
+                interactive,
+                self.styles
+                    .format_footer_row()
+                    .control
+                    .ring
+                    .shadows(self.ui_scale),
             )
-            .id("format-toolbar-table-adjustment")
             .h_auto()
             .min_h(px(self.scaled(self.styles.context_menu.menu_item_height_px)))
             .child(
@@ -4733,12 +6530,20 @@ impl EditorView {
                 menu_kind: interactive.then_some(hover_kind),
             });
             bar = bar.child(
-                crate::ui::list::list_item(
-                    self.styles.format_footer_row(),
-                    Default::default(),
-                    self.ui_scale,
+                crate::ui::interaction::focusable_control(
+                    crate::ui::list::list_item(
+                        self.styles.format_footer_row(),
+                        Default::default(),
+                        self.ui_scale,
+                    )
+                    .id("format-toolbar-table-source"),
+                    interactive,
+                    self.styles
+                        .format_footer_row()
+                        .control
+                        .ring
+                        .shadows(self.ui_scale),
                 )
-                .id("format-toolbar-table-source")
                 .h_auto()
                 .min_h(px(self.scaled(self.styles.context_menu.menu_item_height_px)))
                 .child(
@@ -4793,7 +6598,7 @@ impl EditorView {
         is_active: bool,
         interactive: bool,
         cx: &mut Context<Self>,
-        on_click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        on_click: impl Fn(&mut Self, bool, &mut Context<Self>) + 'static,
     ) -> AnyElement {
         let fts = &self.styles.format_toolbar;
         let group_name = SharedString::from(format!("format-toolbar-{label}"));
@@ -4801,13 +6606,15 @@ impl EditorView {
         let style = self.styles.format_button(is_active);
         let icon_color = style.normal.foreground;
         let icon_size = self.scaled(fts.format_toolbar_icon_size_px);
+        let on_click = Rc::new(on_click);
 
-        let button = crate::ui::button::icon_button(
-            SharedString::from(format!("format-toolbar-btn-{label}")),
-            style,
-            Default::default(),
-            self.ui_scale,
+        let button_id = SharedString::from(format!("format-toolbar-btn-{label}"));
+        let button = crate::ui::interaction::focusable_control(
+            crate::ui::button::icon_button(button_id, style, Default::default(), self.ui_scale),
+            interactive,
+            style.ring.shadows(self.ui_scale),
         )
+        .debug_selector(move || icon.unwrap_or("format-toolbar-more").to_string())
         .group(group_name.clone())
         .when_some(icon, |this, icon| {
             this.child(
@@ -4827,14 +6634,27 @@ impl EditorView {
             ))
         })
         .when(interactive, |this| {
+            let mouse_action = on_click.clone();
             this.on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
                     window.prevent_default();
                     cx.stop_propagation();
-                    on_click(this, cx);
+                    mouse_action(this, false, cx);
                 }),
             )
+            .on_click(cx.listener(
+                move |this, event: &gpui::ClickEvent, window, cx| {
+                    if matches!(event, gpui::ClickEvent::Keyboard(_)) {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        on_click(this, true, cx);
+                        if this.dialog.is_none() && !this.context_menu_takes_focus() {
+                            window.focus(&this.focus_handle);
+                        }
+                    }
+                },
+            ))
         });
 
         button.into_any_element()
@@ -4927,6 +6747,10 @@ impl EditorView {
         window: &gpui::Window,
         cx: &mut Context<Self>,
     ) {
+        if self.format_toolbar_menu_origin.is_some() || self.generic_menu.keyboard_navigation {
+            self.selection_toolbar_menu_hover.close_task = None;
+            return;
+        }
         if !self.format_toolbar_owns_hover_menu()
             && !matches!(self.context_submenu, Some(ContextMenuKind::Table { .. }))
             && self.table_adjustment_menu.popup_table.is_none()
@@ -4984,12 +6808,28 @@ impl EditorView {
             false,
             interactive,
             cx,
-            move |this, cx| {
+            move |this, keyboard, cx| {
                 this.open_selection_toolbar_menu(
                     FormatToolbarEntry::MoreMenu.menu_kind().unwrap(),
                     click_bounds.get(),
                     cx,
                 );
+                if keyboard
+                    && let Some(line) = this.line_format_toolbar_line
+                    && this
+                        .context_menu
+                        .as_ref()
+                        .is_some_and(|menu| matches!(menu.kind, ContextMenuKind::FormatMore))
+                {
+                    this.format_toolbar_menu_origin = Some((
+                        this.current_pane_id(),
+                        this.active_tab_id.clone(),
+                        this.buffer.text().to_owned(),
+                        line,
+                    ));
+                    this.selection_toolbar_menu_hover.close_task = None;
+                    cx.notify();
+                }
             },
         );
         SelectionToolbarHoverRegion {
@@ -5224,105 +7064,43 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let active_actions = self.active_format_actions();
-        let mut items = Vec::new();
-
-        if !toolbar {
-            for (action, icon, shortcut) in context_more_actions() {
-                items.push(self.render_format_context_menu_item(
+        format_more_actions(toolbar)
+            .into_iter()
+            .enumerate()
+            .map(|(index, (action, icon, shortcut))| {
+                let keyboard_menu = toolbar && self.format_toolbar_menu_origin.is_some();
+                let item = self.render_format_context_menu_item(
                     &self.format_action_label(action),
                     Some(icon),
                     shortcut,
-                    false,
-                    active_actions.contains(&action),
+                    keyboard_menu && self.workspace_menu_selected == Some(index),
+                    active_actions.contains(&action)
+                        && !(toolbar && action == FormatMenuAction::HorizontalRule),
                     cx,
-                    move |this, _, cx| this.execute_format_menu_action(action, cx),
-                ));
-            }
-        } else {
-            items.push(self.render_format_context_menu_item(
-                &self.format_action_label(FormatMenuAction::HorizontalRule),
-                Some(FMT_SPLIT_SVG),
-                None,
-                false,
-                false,
-                cx,
-                |this, _, cx| this.execute_format_menu_action(FormatMenuAction::HorizontalRule, cx),
-            ));
-        }
-
-        for (label, icon, shortcut, action) in [(
-            self.format_action_label(FormatMenuAction::WikiLink),
-            Some(FMT_WIKI_LINK_SVG),
-            Some("[[".into()),
-            FormatMenuAction::WikiLink,
-        )] {
-            let is_active = active_actions.contains(&action);
-            items.push(self.render_format_context_menu_item(
-                &label,
-                icon,
-                shortcut,
-                false,
-                is_active,
-                cx,
-                move |this, _, cx| {
-                    this.execute_format_menu_action(action, cx);
-                },
-            ));
-        }
-
-        for (label, icon, shortcut, action) in [
-            (
-                self.format_action_label(FormatMenuAction::Superscript),
-                Some(FMT_SUPERSCRIPT_SVG),
-                Some("^text^".into()),
-                FormatMenuAction::Superscript,
-            ),
-            (
-                self.format_action_label(FormatMenuAction::Subscript),
-                Some(FMT_SUBSCRIPT_SVG),
-                Some("~text~".into()),
-                FormatMenuAction::Subscript,
-            ),
-            (
-                self.format_action_label(FormatMenuAction::Footnote),
-                Some(FMT_FOOTNOTE_SVG),
-                Some("[^note]".into()),
-                FormatMenuAction::Footnote,
-            ),
-            (
-                self.format_action_label(FormatMenuAction::DateTime),
-                Some(FMT_DATE_TIME_SVG),
-                None,
-                FormatMenuAction::DateTime,
-            ),
-            (
-                self.format_action_label(FormatMenuAction::CalloutTip),
-                Some(FMT_CALLOUT_TIP_SVG),
-                Some("> [!TIP]".into()),
-                FormatMenuAction::CalloutTip,
-            ),
-            (
-                self.format_action_label(FormatMenuAction::Highlight),
-                Some(FMT_HIGHLIGHT_SVG),
-                Some("==text==".into()),
-                FormatMenuAction::Highlight,
-            ),
-        ] {
-            let is_active = active_actions.contains(&action);
-            items.push(self.render_format_context_menu_item(
-                &label,
-                icon,
-                shortcut,
-                false,
-                is_active,
-                cx,
-                move |this, _, cx| {
-                    this.execute_format_menu_action(action, cx);
-                },
-            ));
-        }
-
-        items
+                    move |this, window, cx| {
+                        if this.format_toolbar_menu_origin.is_some() {
+                            window.focus(&this.focus_handle);
+                        }
+                        this.activate_toolbar_format_action(action, cx);
+                    },
+                );
+                if keyboard_menu {
+                    div()
+                        .id(SharedString::from(format!("format-toolbar-menu-{index}")))
+                        .w_full()
+                        .on_hover(cx.listener(move |this, hovered, _, cx| {
+                            if *hovered && this.workspace_menu_selected != Some(index) {
+                                this.workspace_menu_selected = Some(index);
+                                cx.notify();
+                            }
+                        }))
+                        .child(item)
+                        .into_any_element()
+                } else {
+                    item
+                }
+            })
+            .collect()
     }
 
     fn render_wiki_link_context_menu(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -5836,6 +7614,37 @@ impl EditorView {
                 .is_some_and(|menu| matches!(menu.kind, ContextMenuKind::TableResize { .. }));
         let fixed_corner_padding = !table_resize_panel
             && self.styles.ui.base_spec.appearance.corners == crate::style::UiCorners::Full;
+        let resource_menu = self.context_menu.as_ref().is_some_and(|menu| {
+            matches!(
+                menu.kind,
+                ContextMenuKind::FileTreeResource { .. }
+                    | ContextMenuKind::SidebarStarred { .. }
+                    | ContextMenuKind::Tab { .. }
+            )
+        });
+        let tracked_scroll = if self.generic_menu_active() && panel_id == "context-menu" {
+            Some(&self.generic_menu.main_scroll)
+        } else if self.generic_menu_active() && panel_id == "context-submenu" {
+            Some(&self.generic_menu.submenu_scroll)
+        } else if panel_id == "context-menu"
+            && self.context_menu.as_ref().is_some_and(|menu| {
+                workspace_menu_actions(&menu.kind, self).is_some()
+                    || resource_menu
+                    || matches!(
+                        menu.kind,
+                        ContextMenuKind::FrontMatterType { .. } | ContextMenuKind::Pdf { .. }
+                    )
+            })
+        {
+            Some(&self.workspace_menu_scroll)
+        } else if panel_id == "context-submenu"
+            && resource_menu
+            && matches!(self.context_submenu, Some(ContextMenuKind::Export { .. }))
+        {
+            Some(&self.resource_export_scroll)
+        } else {
+            None
+        };
 
         let mut surface = ms.surface();
         surface.radius_px = self.scaled(surface.radius_px);
@@ -5861,6 +7670,10 @@ impl EditorView {
                 this.overflow_y_scroll()
                     .py(px(self.scaled(ms.menu_padding_y_px)))
             })
+            .when_some(
+                tracked_scroll.filter(|_| !fixed_corner_padding),
+                |this, scroll| this.track_scroll(scroll),
+            )
             .when(fixed_corner_padding, |this| {
                 this.overflow_hidden()
                     .flex()
@@ -5879,6 +7692,7 @@ impl EditorView {
                 crate::ui::surface::menu_scroll_area(SharedString::from(format!(
                     "{panel_id}-scroll"
                 )))
+                .when_some(tracked_scroll, |this, scroll| this.track_scroll(scroll))
                 .children(items),
             )
         } else {
@@ -6045,15 +7859,70 @@ impl EditorView {
         }
     }
 
-    fn append_tab_resource_menu_items(
-        &self,
-        items: &mut Vec<AnyElement>,
-        tab_id: &str,
-        cx: &mut Context<Self>,
-    ) {
+    fn tab_menu_rows(&self, tab_id: &str) -> Vec<TabMenuRow> {
         let Some(tab) = self.all_tabs().find(|tab| tab.id == tab_id) else {
-            return;
+            return Vec::new();
         };
+        let mut rows = Vec::new();
+        macro_rules! row {
+            ($action:expr, $label:expr) => {
+                rows.push(TabMenuRow {
+                    action: Some($action),
+                    label: $label.to_string(),
+                })
+            };
+        }
+        macro_rules! separator {
+            () => {
+                rows.push(TabMenuRow {
+                    action: None,
+                    label: String::new(),
+                })
+            };
+        }
+        use crate::i18n::TextKey;
+        row!(TabMenuAction::Close, self.t(TextKey::Close));
+        row!(TabMenuAction::CloseOthers, self.t(TextKey::CloseOthers));
+        row!(TabMenuAction::CloseLeft, self.t(TextKey::CloseLeft));
+        row!(TabMenuAction::CloseRight, self.t(TextKey::CloseRight));
+        separator!();
+        row!(TabMenuAction::CloseSaved, self.t(TextKey::CloseSaved));
+        separator!();
+        row!(
+            TabMenuAction::Pin(tab.is_pinned),
+            self.t(if tab.is_pinned {
+                TextKey::UnpinTab
+            } else {
+                TextKey::PinTab
+            })
+        );
+        if let Some(source) = self.pane_id_for_tab(tab_id) {
+            separator!();
+            for (direction, key) in [
+                (SplitDirection::Left, TextKey::SplitTabLeft),
+                (SplitDirection::Right, TextKey::SplitTabRight),
+                (SplitDirection::Up, TextKey::SplitTabUp),
+                (SplitDirection::Down, TextKey::SplitTabDown),
+            ] {
+                row!(TabMenuAction::Split(source, direction), self.t(key));
+            }
+            let targets = self
+                .pane_layout
+                .leaf_ids()
+                .into_iter()
+                .enumerate()
+                .filter(|(_, pane)| *pane != source)
+                .collect::<Vec<_>>();
+            if !targets.is_empty() {
+                separator!();
+                for (index, pane) in targets {
+                    row!(
+                        TabMenuAction::Move(pane),
+                        crate::i18n::move_tab_to_pane_label(self.ui_language, index + 1)
+                    );
+                }
+            }
+        }
         let resource = tab
             .remote
             .as_ref()
@@ -6062,19 +7931,15 @@ impl EditorView {
         let generation = self.remote_generation;
         if tab.kind == TabKind::Editor {
             if let Some(resource) = resource.as_ref() {
-                let resource = resource.clone();
-                items.push(self.render_context_menu_item(
-                    crate::i18n::add_file_to_chat_label(self.ui_language),
-                    false,
-                    cx,
-                    move |this, _, cx| {
-                        if this.validate_resource_menu(&resource, generation, cx) {
-                            this.add_resources_to_chat(vec![resource.clone()], cx);
-                        }
-                    },
-                ));
+                row!(
+                    TabMenuAction::Chat(resource.clone(), generation),
+                    crate::i18n::add_file_to_chat_label(self.ui_language)
+                );
             } else {
-                items.push(self.render_chat_attachment_item(None, None, cx));
+                rows.push(TabMenuRow {
+                    action: None,
+                    label: crate::i18n::add_file_to_chat_label(self.ui_language).to_string(),
+                });
             }
         }
         if tab.kind == TabKind::Editor
@@ -6083,53 +7948,126 @@ impl EditorView {
                 .as_ref()
                 .is_some_and(FileKind::supports_text_buffer)
         {
-            items.push(self.render_context_menu_separator());
-            items.push(self.render_format_submenu_trigger_item(
-                self.t(crate::i18n::TextKey::Export),
-                None,
-                ContextMenuKind::Export {
-                    source: ExportMenuSource::Tab(tab_id.to_string()),
-                },
-                cx,
-            ));
+            separator!();
+            row!(
+                TabMenuAction::Export(resource.clone(), generation),
+                self.t(TextKey::Export)
+            );
         }
         let Some(resource) = resource else {
-            return;
+            return rows;
         };
-        items.push(self.render_context_menu_separator());
-        let reveal = resource.clone();
-        items.push(self.render_context_menu_item(
-            self.t(crate::i18n::TextKey::RevealInFileTree),
-            false,
-            cx,
-            move |this, _, cx| {
-                if this.validate_resource_menu(&reveal, generation, cx) {
-                    this.reveal_resource_in_tree(reveal.clone(), cx);
-                }
-            },
-        ));
+        separator!();
+        row!(
+            TabMenuAction::RevealTree(resource.clone(), generation),
+            self.t(TextKey::RevealInFileTree)
+        );
         if let Ok(path) = resource.local_path() {
-            items.push(self.render_context_menu_item(
-                self.t(crate::i18n::TextKey::RevealInFinder),
-                false,
-                cx,
-                move |this, _, cx| this.reveal_in_file_manager(&path, cx),
-            ));
+            row!(
+                TabMenuAction::RevealNative(path),
+                self.t(TextKey::RevealInFinder)
+            );
         }
-        items.push(self.render_context_menu_separator());
+        separator!();
         for relative in [true, false] {
-            let text = self.resource_path_text(&resource, relative);
-            items.push(self.render_context_menu_item(
+            row!(
+                TabMenuAction::CopyPath(resource.clone(), relative),
                 self.t(if relative {
-                    crate::i18n::TextKey::CopyRelativePath
+                    TextKey::CopyRelativePath
                 } else {
-                    crate::i18n::TextKey::CopyPath
-                }),
-                false,
-                cx,
-                move |this, _, cx| this.copy_text_to_clipboard(text.clone(), cx),
-            ));
+                    TextKey::CopyPath
+                })
+            );
         }
+        rows
+    }
+
+    fn activate_tab_menu_action(
+        &mut self,
+        tab_id: &str,
+        action: &TabMenuAction,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self
+            .tab_menu_rows(tab_id)
+            .iter()
+            .any(|row| row.action.as_ref() == Some(action))
+        {
+            self.notify_error(self.t(crate::i18n::TextKey::Unavailable).to_owned(), cx);
+            return;
+        }
+        self.close_context_menu(cx);
+        match action {
+            TabMenuAction::Close => self.request_close_tab(tab_id, cx),
+            TabMenuAction::CloseOthers => self.close_other_tabs(tab_id, cx),
+            TabMenuAction::CloseLeft => self.close_left_tabs(tab_id, cx),
+            TabMenuAction::CloseRight => self.close_right_tabs(tab_id, cx),
+            TabMenuAction::CloseSaved => self.close_saved_tabs(cx),
+            TabMenuAction::Pin(_) => self.toggle_pin_tab(tab_id, cx),
+            TabMenuAction::Split(pane, direction) => {
+                self.split_pane_with_tab(*pane, *direction, tab_id, cx)
+            }
+            TabMenuAction::Move(pane) => self.move_tab_to_pane(tab_id, *pane, None, cx),
+            TabMenuAction::Chat(resource, generation) => {
+                if self.validate_resource_menu(resource, *generation, cx) {
+                    self.add_resources_to_chat(vec![resource.clone()], cx);
+                }
+            }
+            TabMenuAction::RevealTree(resource, generation) => {
+                if self.validate_resource_menu(resource, *generation, cx) {
+                    self.reveal_resource_in_tree(resource.clone(), cx);
+                }
+            }
+            TabMenuAction::RevealNative(path) => self.reveal_in_file_manager(path, cx),
+            TabMenuAction::CopyPath(resource, relative) => {
+                self.copy_text_to_clipboard(self.resource_path_text(resource, *relative), cx);
+            }
+            TabMenuAction::Export(..) => {}
+        }
+    }
+
+    fn render_tab_context_menu(&self, tab_id: &str, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        self.tab_menu_rows(tab_id)
+            .into_iter()
+            .map(|row| {
+                let Some(action) = row.action else {
+                    return if row.label.is_empty() {
+                        self.render_context_menu_separator()
+                    } else {
+                        self.render_chat_attachment_item(None, None, cx)
+                    };
+                };
+                if matches!(action, TabMenuAction::Export(..)) {
+                    return self.render_format_submenu_trigger_item_with_selection(
+                        &row.label,
+                        None,
+                        ContextMenuKind::Export {
+                            source: ExportMenuSource::Tab(tab_id.to_string()),
+                        },
+                        Some(MenuItemBehavior::Tab(action)),
+                        cx,
+                    );
+                }
+                let target = action.pane_target();
+                let tab_id = tab_id.to_string();
+                let behavior = MenuItemBehavior::Tab(action.clone());
+                let item = self.render_context_menu_item_with_behavior(
+                    &row.label,
+                    false,
+                    behavior,
+                    cx,
+                    move |this, window, cx| {
+                        this.activate_tab_menu_action(&tab_id, &action, window, cx);
+                    },
+                );
+                if let Some(target) = target {
+                    self.render_context_menu_pane_item(&row.label, target, item, cx)
+                } else {
+                    item
+                }
+            })
+            .collect()
     }
 
     fn render_export_context_submenu(
@@ -6137,64 +8075,136 @@ impl EditorView {
         source: &ExportMenuSource,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let formats = [
-            (
-                "Markdown",
-                "assets/icons/menu/markdown.svg",
-                super::export::ExportFormat::Markdown,
-            ),
-            (
-                "HTML",
-                "assets/icons/menu/html.svg",
-                super::export::ExportFormat::Html,
-            ),
-            (
-                "PDF",
-                "assets/icons/menu/pdf.svg",
-                super::export::ExportFormat::Pdf,
-            ),
-            (
-                "PNG",
-                "assets/icons/menu/png.svg",
-                super::export::ExportFormat::Png,
-            ),
-        ];
-        [
-            super::export::ExportTarget::File,
-            super::export::ExportTarget::Clipboard,
-        ]
-        .into_iter()
-        .flat_map(|target| formats.into_iter().map(move |entry| (target, entry)))
-        .map(|(target, (label, icon_path, format))| {
-            let source = source.clone();
-            let label = if target == super::export::ExportTarget::Clipboard {
-                format!(
-                    "{label}\n({})",
-                    self.t(crate::i18n::TextKey::CopyToClipboard)
-                )
-            } else {
-                label.to_string()
-            };
-            self.render_context_menu_item_with_icon_behavior(
-                &label,
-                icon_path,
-                false,
-                false,
-                cx,
-                move |this, _, cx| {
-                    this.close_context_menu(cx);
-                    match &source {
-                        ExportMenuSource::Resource(path) => {
-                            this.export_resource(path.clone(), format, target, cx)
-                        }
-                        ExportMenuSource::Tab(tab_id) => {
-                            this.export_tab(tab_id, format, target, cx)
-                        }
-                    }
-                },
+        let resource_menu = self.context_menu.as_ref().is_some_and(|menu| {
+            matches!(
+                (&menu.kind, source),
+                (
+                    ContextMenuKind::FileTreeResource { resource, .. },
+                    ExportMenuSource::Resource(source)
+                ) if resource == source
+            ) || matches!(
+                (&menu.kind, source),
+                (ContextMenuKind::Tab { tab_id }, ExportMenuSource::Tab(source)) if tab_id == source
+            ) || matches!(
+                (&menu.kind, source),
+                (ContextMenuKind::SidebarStarred { path }, ExportMenuSource::Resource(source))
+                    if *source == moeka_fs::path::ResourcePath::local(path)
             )
-        })
-        .collect()
+        });
+        let tab_selection = match (&self.context_menu, source) {
+            (
+                Some(ContextMenu {
+                    kind: ContextMenuKind::Tab { tab_id },
+                    ..
+                }),
+                ExportMenuSource::Tab(source),
+            ) if tab_id == source => Some(self.tab_menu_selected.clone()),
+            _ => None,
+        };
+        let resource_selection = match (&self.context_menu, source) {
+            (
+                Some(ContextMenu {
+                    kind:
+                        kind @ (ContextMenuKind::FileTreeResource { .. }
+                        | ContextMenuKind::SidebarStarred { .. }),
+                    ..
+                }),
+                ExportMenuSource::Resource(_),
+            ) if resource_menu => Some((kind.clone(), self.resource_menu_selected.clone())),
+            _ => None,
+        };
+        export_menu_options()
+            .into_iter()
+            .enumerate()
+            .map(|(index, option)| {
+                let source = source.clone();
+                let tab_selection = tab_selection.clone();
+                let resource_selection = resource_selection.clone();
+                let label = if option.target == super::export::ExportTarget::Clipboard {
+                    format!(
+                        "{}\n({})",
+                        option.label,
+                        self.t(crate::i18n::TextKey::CopyToClipboard)
+                    )
+                } else {
+                    option.label.to_string()
+                };
+                self.render_context_menu_item_with_icon_behavior(
+                    &label,
+                    option.icon,
+                    false,
+                    if resource_menu {
+                        MenuItemBehavior::ResourceExport(index)
+                    } else {
+                        MenuItemBehavior::PreserveExport
+                    },
+                    cx,
+                    move |this, _, cx| {
+                        if let (Some(expected), ExportMenuSource::Tab(tab_id)) =
+                            (&tab_selection, &source)
+                            && !expected.as_ref().is_some_and(|action| {
+                                matches!(action, TabMenuAction::Export(..))
+                                    && this
+                                        .tab_menu_rows(tab_id)
+                                        .iter()
+                                        .any(|row| row.action.as_ref() == Some(action))
+                            })
+                        {
+                            this.notify_error(
+                                this.t(crate::i18n::TextKey::Unavailable).to_owned(),
+                                cx,
+                            );
+                            return;
+                        }
+                        if let Some((kind, expected)) = &resource_selection {
+                            let Some(entry) = expected.as_ref() else {
+                                this.notify_error(
+                                    this.t(crate::i18n::TextKey::Unavailable).to_owned(),
+                                    cx,
+                                );
+                                return;
+                            };
+                            if !this.resource_menu_rows_for_kind(kind).is_some_and(|rows| {
+                                rows.iter().any(|row| row.entry.as_ref() == Some(entry))
+                            }) {
+                                this.report_changed_resource_menu(entry, cx);
+                                return;
+                            }
+                            if !this.validate_resource_menu(&entry.resource, entry.generation, cx) {
+                                return;
+                            }
+                        }
+                        this.activate_export_menu_option(&source, option, cx);
+                    },
+                )
+            })
+            .collect()
+    }
+
+    fn activate_export_menu_option(
+        &mut self,
+        source: &ExportMenuSource,
+        option: ExportMenuOption,
+        cx: &mut Context<Self>,
+    ) {
+        if let ExportMenuSource::Tab(tab_id) = source
+            && !self
+                .tab_menu_rows(tab_id)
+                .iter()
+                .any(|row| matches!(row.action, Some(TabMenuAction::Export(..))))
+        {
+            self.notify_error(self.t(crate::i18n::TextKey::Unavailable).to_owned(), cx);
+            return;
+        }
+        self.close_context_menu(cx);
+        match source {
+            ExportMenuSource::Resource(path) => {
+                self.export_resource(path.clone(), option.format, option.target, cx)
+            }
+            ExportMenuSource::Tab(tab_id) => {
+                self.export_tab(tab_id, option.format, option.target, cx)
+            }
+        }
     }
 
     fn export_submenu_layout(
@@ -6425,99 +8435,100 @@ impl EditorView {
         ]
     }
 
-    pub(crate) fn render_context_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_context_menu(
+        &self,
+        _window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Some(menu) = &self.context_menu else {
             return div().into_any_element();
         };
+        self.generic_menu.main.borrow_mut().clear();
+        self.generic_menu.submenu.borrow_mut().clear();
+        self.generic_menu.main_row.set(0);
+        self.generic_menu.submenu_row.set(0);
+        self.generic_menu.rendering_submenu.set(false);
 
         let (items, width) = match &menu.kind {
-            ContextMenuKind::SidebarSettings => {
-                let mut items = vec![
-                    self.render_context_menu_item_with_icon(
-                        self.t(crate::i18n::TextKey::SettingsTitle),
-                        "assets/icons/appearance/setting.svg",
-                        false,
-                        cx,
-                        |this, _, cx| this.open_settings_tab(cx),
-                    ),
-                    self.render_context_menu_item_with_icon(
-                        self.t(crate::i18n::TextKey::HelpManual),
-                        DOC_SVG_PATH,
-                        false,
-                        cx,
-                        |this, _, cx| this.open_welcome_tab(cx),
-                    ),
-                    self.render_context_menu_item_with_icon(
-                        &crate::i18n::remote_text(self.ui_language, "add_local_directory"),
-                        "assets/icons/menu/new-folder.svg",
-                        false,
-                        cx,
-                        |this, _, cx| this.pick_workspace_folder(cx),
-                    ),
-                ];
-                if crate::platform::capabilities::CHILD_PROCESSES {
-                    items.push(self.render_context_menu_item_with_icon(
-                        &crate::i18n::remote_text(self.ui_language, "add_ssh_directory"),
-                        "assets/icons/menu/terminal.svg",
-                        false,
-                        cx,
-                        |this, window, cx| {
-                            this.on_connect_ssh(&crate::actions::ConnectSsh, window, cx);
-                        },
-                    ));
-                }
-                (
-                    items,
-                    self.scaled(self.styles.context_menu.menu_sidebar_width_px),
-                )
-            }
-            ContextMenuKind::AddWorkspace => {
-                let mut items = vec![self.render_context_menu_item_with_icon(
-                    &crate::i18n::remote_text(self.ui_language, "add_local_directory"),
-                    "assets/icons/menu/new-folder.svg",
-                    false,
-                    cx,
-                    |this, _, cx| this.pick_workspace_folder(cx),
-                )];
-                if crate::platform::capabilities::CHILD_PROCESSES {
-                    items.push(self.render_context_menu_item_with_icon(
-                        &crate::i18n::remote_text(self.ui_language, "add_ssh_directory"),
-                        "assets/icons/menu/terminal.svg",
-                        false,
-                        cx,
-                        |this, window, cx| {
-                            this.on_connect_ssh(&crate::actions::ConnectSsh, window, cx);
-                        },
-                    ));
-                }
-                (
-                    items,
-                    self.scaled(self.styles.context_menu.menu_sidebar_width_px),
-                )
-            }
-            ContextMenuKind::RemoteCreate { parent, generation } => {
+            ContextMenuKind::SidebarSettings
+            | ContextMenuKind::AddWorkspace
+            | ContextMenuKind::SidebarCreate
+            | ContextMenuKind::RemoteCreate { .. }
+            | ContextMenuKind::TerminalTabCreate
+            | ContextMenuKind::Terminal { .. }
+            | ContextMenuKind::Image { .. }
+            | ContextMenuKind::SidebarSort { .. } => {
                 let mut items = Vec::new();
-                for (label, folder) in [
-                    (self.t(crate::i18n::TextKey::NewFile), false),
-                    (self.t(crate::i18n::TextKey::MenuNewFolder), true),
-                ] {
-                    let parent = parent.clone();
-                    let generation = *generation;
-                    items.push(self.render_context_menu_item(
-                        label,
-                        false,
-                        cx,
-                        move |this, window, cx| {
-                            if this.remote_generation != generation {
-                                return;
-                            }
-                            this.start_remote_sidebar_create(parent.clone(), folder, window, cx);
-                        },
-                    ));
+                for (index, action) in workspace_menu_actions(&menu.kind, self)
+                    .expect("workspace menu kind")
+                    .into_iter()
+                    .enumerate()
+                {
+                    if matches!(
+                        action,
+                        WorkspaceMenuAction::FileListDisplay(FileListDisplayMode::Title)
+                    ) || (matches!(menu.kind, ContextMenuKind::Terminal { .. })
+                        && (index == 4 || index == 8))
+                    {
+                        items.push(self.render_context_menu_separator());
+                    }
+                    let label = action.label(self);
+                    let icon = action.icon();
+                    let checked = action.checked(self);
+                    let pane_target = action.pane_target();
+                    let terminal_action = matches!(
+                        action,
+                        WorkspaceMenuAction::TerminalCommand(..)
+                            | WorkspaceMenuAction::SplitTab(..)
+                            | WorkspaceMenuAction::MoveTab(..)
+                    );
+                    let handler =
+                        move |this: &mut EditorView,
+                              window: &mut Window,
+                              cx: &mut Context<EditorView>| {
+                            action.activate(this, window, cx);
+                        };
+                    let item = if let Some(icon) = icon {
+                        self.render_context_menu_item_with_icon_behavior(
+                            &label,
+                            icon,
+                            false,
+                            MenuItemBehavior::Workspace(index),
+                            cx,
+                            handler,
+                        )
+                    } else if terminal_action {
+                        self.render_context_menu_item_with_behavior(
+                            &label,
+                            false,
+                            MenuItemBehavior::Workspace(index),
+                            cx,
+                            handler,
+                        )
+                    } else {
+                        self.render_context_menu_choice_item(&label, checked, index, cx, handler)
+                    };
+                    items.push(if let Some(target) = pane_target {
+                        self.render_context_menu_pane_item(&label, target, item, cx)
+                    } else {
+                        item
+                    });
                 }
                 (
                     items,
-                    self.scaled(self.styles.context_menu.menu_sidebar_width_px),
+                    self.scaled(
+                        if matches!(
+                            menu.kind,
+                            ContextMenuKind::TerminalTabCreate | ContextMenuKind::Terminal { .. }
+                        ) {
+                            self.styles
+                                .context_menu
+                                .menu_sidebar_width_px
+                                .max(self.styles.context_menu.menu_tab_width_px)
+                        } else {
+                            self.styles.context_menu.menu_sidebar_width_px
+                        },
+                    ),
                 )
             }
             ContextMenuKind::FileTreeResource {
@@ -6536,94 +8547,9 @@ impl EditorView {
                 self.scaled(self.styles.context_menu.menu_sidebar_width_px),
             ),
             ContextMenuKind::SidebarStarred { path } => (
-                self.render_starred_sidebar_context_menu(path.clone(), cx),
+                self.render_resource_menu_rows(self.starred_sidebar_menu_rows(path), cx),
                 self.scaled(self.styles.context_menu.menu_sidebar_width_px),
             ),
-            ContextMenuKind::SidebarSort { file_list } => {
-                let mut items = Vec::new();
-                for mode in [
-                    SidebarSortMode::CreatedDesc,
-                    SidebarSortMode::CreatedAsc,
-                    SidebarSortMode::NameAsc,
-                    SidebarSortMode::NameDesc,
-                ] {
-                    items.push(self.render_context_menu_choice_item(
-                        self.t(mode.label_key()),
-                        self.sidebar_sort_mode == mode,
-                        cx,
-                        move |this, _, cx| {
-                            this.sidebar_sort_mode = mode;
-                            this.app_settings.set_sidebar_sort_mode(mode);
-                            this.app_settings.save();
-                            if this.workspace_search_visible {
-                                this.clear_workspace_search_preview_state();
-                                this.sort_workspace_search_results();
-                                this.workspace_search_scroll_handle.scroll_to_item(0);
-                                this.workspace_search_render_limit =
-                                    super::list_viewport::SEARCH_LIST_POLICY.initial_count;
-                            }
-                            this.invalidate_sidebar_items_cache();
-                            this.context_menu = None;
-                            cx.notify();
-                        },
-                    ));
-                }
-                if *file_list {
-                    items.push(self.render_context_menu_separator());
-                    for mode in [
-                        super::FileListDisplayMode::Title,
-                        super::FileListDisplayMode::FileName,
-                    ] {
-                        items.push(self.render_context_menu_choice_item(
-                            self.t(mode.label_key()),
-                            self.file_list_display_mode == mode,
-                            cx,
-                            move |this, _, cx| {
-                                this.file_list_display_mode = mode;
-                                this.app_settings.set_file_list_display_mode(mode);
-                                this.app_settings.save();
-                                this.context_menu = None;
-                                cx.notify();
-                            },
-                        ));
-                    }
-                }
-                (
-                    items,
-                    self.scaled(self.styles.context_menu.menu_sidebar_width_px),
-                )
-            }
-            ContextMenuKind::SidebarCreate => {
-                let mut items = Vec::new();
-                {
-                    let parent = self.sidebar_root.clone();
-                    items.push(self.render_context_menu_item_with_icon(
-                        self.t(crate::i18n::TextKey::NewFile),
-                        MENU_NEW_FILE_SVG_PATH,
-                        false,
-                        cx,
-                        move |this, window, cx| {
-                            this.start_create_file(parent.clone(), window, cx);
-                        },
-                    ));
-                }
-                {
-                    let parent = self.sidebar_root.clone();
-                    items.push(self.render_context_menu_item_with_icon(
-                        self.t(crate::i18n::TextKey::MenuNewFolder),
-                        MENU_NEW_FOLDER_SVG_PATH,
-                        false,
-                        cx,
-                        move |this, window, cx| {
-                            this.start_create_dir(parent.clone(), window, cx);
-                        },
-                    ));
-                }
-                (
-                    items,
-                    self.scaled(self.styles.context_menu.menu_sidebar_width_px),
-                )
-            }
             ContextMenuKind::Format => (
                 self.render_format_context_menu(cx),
                 self.scaled(if self.current_image_menu_target().is_some() {
@@ -6680,17 +8606,8 @@ impl EditorView {
                     ))
                 .ceil();
                 let mut items = Vec::with_capacity(front_matter::TYPES.len());
-                for target in front_matter::TYPES {
-                    let enabled =
-                        front_matter_type_choice_enabled(current, target, read_only, || {
-                            front_matter::type_change_edit(
-                                &self.buffer,
-                                &self.decorations,
-                                *line,
-                                target,
-                            )
-                            .is_some()
-                        });
+                for (index, target) in front_matter::TYPES.into_iter().enumerate() {
+                    let enabled = self.front_matter_menu_choice_enabled(&menu.kind, target);
                     let disabled_reason = if enabled {
                         None
                     } else if !context_matches || current.is_none() {
@@ -6700,67 +8617,32 @@ impl EditorView {
                     } else {
                         Some(label("changed"))
                     };
-                    let line = *line;
-                    let pane_id = *pane_id;
-                    let tab_id = tab_id.clone();
-                    let source = source.clone();
+                    let kind = menu.kind.clone();
                     items.push(self.render_front_matter_type_choice_item(
-                        target,
+                        (index, target),
                         current == Some(target),
                         disabled_reason,
                         cx,
                         move |this, cx| {
-                            if !front_matter_type_menu_matches(
-                                this.current_pane_id(),
-                                this.active_tab_id.as_deref(),
-                                this.buffer.text(),
-                                pane_id,
-                                tab_id.as_deref(),
-                                source.as_ref(),
-                            ) || this.active_tab_is_read_only()
-                            {
-                                return;
-                            }
-                            let Some(current) =
-                                front_matter::property_type(&this.buffer, &this.decorations, line)
-                            else {
-                                return;
-                            };
-                            if current == target {
-                                return;
-                            }
-                            this.change_front_matter_type(line, target, cx);
+                            this.activate_front_matter_menu_choice(&kind, target, cx);
                         },
                     ));
                 }
                 (items, width)
             }
-            ContextMenuKind::Pdf {
-                tab_id,
-                content_id,
-                image,
-            } => {
-                let reader = self
-                    .pdf_menu_view(tab_id, *content_id, cx)
-                    .map(|view| view.read(cx));
-                let has_text = reader.is_some_and(|view| {
-                    view.text
-                        .as_ref()
-                        .is_some_and(|pages| pages.iter().any(|page| !page.text.is_empty()))
-                });
-                let can_copy = reader.is_some_and(|view| view.has_selection()) && has_text;
-                let can_export = reader.is_some_and(|view| !view.image_exporting());
+            ContextMenuKind::Pdf { image, .. } => {
+                let [first_enabled, second_enabled] = self.pdf_menu_enabled(&menu.kind, cx);
                 let entries = if image.is_some() {
                     [
                         (
                             format!("{}...", self.t(crate::i18n::TextKey::SaveAs)),
                             "pdf-menu-save-image",
-                            can_export,
+                            first_enabled,
                         ),
                         (
                             self.t(crate::i18n::TextKey::CopyToClipboard).to_string(),
                             "pdf-menu-copy-image",
-                            can_export,
+                            second_enabled,
                         ),
                     ]
                 } else {
@@ -6768,31 +8650,37 @@ impl EditorView {
                         (
                             self.t(crate::i18n::TextKey::Copy).to_string(),
                             "pdf-menu-copy",
-                            can_copy,
+                            first_enabled,
                         ),
                         (
                             self.t(crate::i18n::TextKey::SelectAll).to_string(),
                             "pdf-menu-select-all",
-                            has_text,
+                            second_enabled,
                         ),
                     ]
                 };
                 let mut items = Vec::new();
                 for (index, (label, id, enabled)) in entries.into_iter().enumerate() {
-                    let tab_id = tab_id.clone();
-                    let content_id = *content_id;
-                    let image = *image;
+                    let kind = menu.kind.clone();
                     items.push(
                         crate::ui::list::list_item(
                             self.styles.menu_item(false),
                             crate::style::ControlState {
                                 disabled: !enabled,
+                                selected: self.workspace_menu_selected == Some(index),
                                 ..Default::default()
                             },
                             self.ui_scale,
                         )
                         .id(id)
                         .debug_selector(move || id.to_string())
+                        .on_hover(cx.listener(move |editor, hovered, _, cx| {
+                            if enabled && *hovered && editor.workspace_menu_selected != Some(index)
+                            {
+                                editor.workspace_menu_selected = Some(index);
+                                cx.notify();
+                            }
+                        }))
                         .child(label)
                         .on_mouse_down(
                             MouseButton::Left,
@@ -6803,56 +8691,12 @@ impl EditorView {
                                     return;
                                 }
                                 editor.suppress_editor_mouse_up_for_current_menu_event(cx);
-                                editor.close_context_menu(cx);
-                                let Some(view) =
-                                    editor.pdf_menu_view(&tab_id, content_id, cx).cloned()
-                                else {
-                                    return;
-                                };
-                                if let Some((page, image)) = image {
-                                    view.update(cx, |view, cx| {
-                                        view.export_image(page, image, index == 0, cx)
-                                    });
-                                } else if index == 0 {
-                                    if let Some(text) = view.read(cx).selected_text() {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(text));
-                                    }
-                                } else {
-                                    view.update(cx, |view, cx| view.select_all(cx));
-                                }
+                                editor.activate_pdf_menu_item(&kind, index, cx);
                             }),
                         )
                         .into_any_element(),
                     );
                 }
-                (
-                    items,
-                    self.scaled(self.styles.context_menu.menu_sidebar_width_px),
-                )
-            }
-            ContextMenuKind::Image => {
-                let mut items = Vec::new();
-                items.push(self.render_context_menu_item_with_icon(
-                    self.t(crate::i18n::TextKey::Copy),
-                    MENU_COPY_SVG_PATH,
-                    false,
-                    cx,
-                    |this, _, cx| {
-                        this.copy_active_image_to_clipboard(cx);
-                    },
-                ));
-                items.push(self.render_context_menu_item_with_icon(
-                    self.t(crate::i18n::TextKey::RevealInFinder),
-                    MENU_LOCATE_SVG_PATH,
-                    false,
-                    cx,
-                    |this, _, cx| {
-                        if let Some(path) = this.current_file_path.clone() {
-                            this.reveal_in_file_manager(&path, cx);
-                        }
-                        this.close_context_menu(cx);
-                    },
-                ));
                 (
                     items,
                     self.scaled(self.styles.context_menu.menu_sidebar_width_px),
@@ -6874,183 +8718,10 @@ impl EditorView {
                 self.render_wiki_link_context_menu(cx),
                 self.scaled(self.styles.context_menu.menu_sidebar_width_px),
             ),
-            ContextMenuKind::Tab { tab_id } => {
-                let mut items = Vec::new();
-                let is_pinned = self
-                    .tabs
-                    .iter()
-                    .find(|t| t.id == *tab_id)
-                    .is_some_and(|t| t.is_pinned);
-                {
-                    let id = tab_id.clone();
-                    items.push(self.render_context_menu_item(
-                        self.t(crate::i18n::TextKey::Close),
-                        false,
-                        cx,
-                        move |this, _, cx| {
-                            this.close_context_menu(cx);
-                            this.request_close_tab(&id, cx);
-                        },
-                    ));
-                }
-                {
-                    let id = tab_id.clone();
-                    items.push(self.render_context_menu_item(
-                        self.t(crate::i18n::TextKey::CloseOthers),
-                        false,
-                        cx,
-                        move |this, _, cx| {
-                            this.close_context_menu(cx);
-                            this.close_other_tabs(&id, cx);
-                        },
-                    ));
-                }
-                {
-                    let id = tab_id.clone();
-                    items.push(self.render_context_menu_item(
-                        self.t(crate::i18n::TextKey::CloseLeft),
-                        false,
-                        cx,
-                        move |this, _, cx| {
-                            this.close_context_menu(cx);
-                            this.close_left_tabs(&id, cx);
-                        },
-                    ));
-                }
-                {
-                    let id = tab_id.clone();
-                    items.push(self.render_context_menu_item(
-                        self.t(crate::i18n::TextKey::CloseRight),
-                        false,
-                        cx,
-                        move |this, _, cx| {
-                            this.close_context_menu(cx);
-                            this.close_right_tabs(&id, cx);
-                        },
-                    ));
-                }
-                items.push(self.render_context_menu_separator());
-                items.push(self.render_context_menu_item(
-                    self.t(crate::i18n::TextKey::CloseSaved),
-                    false,
-                    cx,
-                    move |this, _, cx| {
-                        this.close_context_menu(cx);
-                        this.close_saved_tabs(cx);
-                    },
-                ));
-                items.push(self.render_context_menu_separator());
-                {
-                    let id = tab_id.clone();
-                    let label = if is_pinned {
-                        self.t(crate::i18n::TextKey::UnpinTab)
-                    } else {
-                        self.t(crate::i18n::TextKey::PinTab)
-                    };
-                    items.push(self.render_context_menu_item(
-                        label,
-                        false,
-                        cx,
-                        move |this, _, cx| {
-                            this.close_context_menu(cx);
-                            this.toggle_pin_tab(&id, cx);
-                        },
-                    ));
-                }
-                self.append_tab_pane_context_menu_items(&mut items, tab_id, cx);
-                self.append_tab_resource_menu_items(&mut items, tab_id, cx);
-                (
-                    items,
-                    self.scaled(self.styles.context_menu.menu_tab_width_px),
-                )
-            }
-            ContextMenuKind::Terminal { tab_id } => {
-                let mut items = Vec::new();
-                {
-                    let id = tab_id.clone();
-                    items.push(self.render_context_menu_item(
-                        self.t(crate::i18n::TextKey::Copy),
-                        false,
-                        cx,
-                        move |this, _, cx| {
-                            this.close_context_menu(cx);
-                            let _ = this.copy_chat_terminal_selection(&id, cx);
-                        },
-                    ));
-                }
-                {
-                    let id = tab_id.clone();
-                    items.push(self.render_context_menu_item(
-                        self.t(crate::i18n::TextKey::Paste),
-                        false,
-                        cx,
-                        move |this, _, cx| {
-                            this.close_context_menu(cx);
-                            this.paste_chat_terminal_from_clipboard(&id, cx);
-                        },
-                    ));
-                }
-                {
-                    let id = tab_id.clone();
-                    items.push(self.render_context_menu_item(
-                        self.t(crate::i18n::TextKey::SelectAll),
-                        false,
-                        cx,
-                        move |this, _, cx| {
-                            this.close_context_menu(cx);
-                            let _ = this.select_all_chat_terminal(&id, cx);
-                        },
-                    ));
-                }
-                {
-                    let id = tab_id.clone();
-                    items.push(self.render_context_menu_item(
-                        self.t(crate::i18n::TextKey::ClearTerminal),
-                        false,
-                        cx,
-                        move |this, _, cx| {
-                            this.close_context_menu(cx);
-                            this.clear_terminal(&id, cx);
-                        },
-                    ));
-                }
-                self.append_tab_pane_context_menu_items(&mut items, tab_id, cx);
-                (
-                    items,
-                    self.scaled(
-                        self.styles
-                            .context_menu
-                            .menu_sidebar_width_px
-                            .max(self.styles.context_menu.menu_tab_width_px),
-                    ),
-                )
-            }
-            ContextMenuKind::TerminalTabCreate => {
-                let mut items = Vec::new();
-                let mut agent_clis = ChatAgentCli::all();
-                agent_clis.sort_by_key(|agent_cli| !matches!(agent_cli, ChatAgentCli::Terminal));
-                for agent_cli in agent_clis {
-                    items.push(self.render_context_menu_item_with_icon(
-                        agent_cli.localized_label(self.ui_language),
-                        agent_cli.icon_path(),
-                        false,
-                        cx,
-                        move |this, _, cx| {
-                            this.close_context_menu(cx);
-                            this.create_terminal_tab(agent_cli, cx);
-                        },
-                    ));
-                }
-                (
-                    items,
-                    self.scaled(
-                        self.styles
-                            .context_menu
-                            .menu_sidebar_width_px
-                            .max(self.styles.context_menu.menu_tab_width_px),
-                    ),
-                )
-            }
+            ContextMenuKind::Tab { tab_id } => (
+                self.render_tab_context_menu(tab_id, cx),
+                self.scaled(self.styles.context_menu.menu_tab_width_px),
+            ),
             ContextMenuKind::TableBorder {
                 table_start_line,
                 is_column,
@@ -7167,8 +8838,13 @@ impl EditorView {
         if matches!(menu.kind, ContextMenuKind::SidebarSettings) {
             let margin = self.scaled(8.0);
             layout.left = margin.min((layout.overlay_width - width).max(0.0));
-            let footer_height =
-                self.status_bar_height() - self.styles.workspace_roots_separator().thickness_px;
+            let status_bar = self.styles.status_bar();
+            let footer_height = self.scaled(status_bar.height_px)
+                - if status_bar.show_top_border {
+                    self.styles.workspace_roots_separator().thickness_px
+                } else {
+                    0.0
+                };
             let bottom_anchor = (footer_height + margin).min(layout.overlay_height);
             layout.bottom_anchor = Some(bottom_anchor);
             layout.max_height = (layout.overlay_height - bottom_anchor - margin).max(1.0);
@@ -7180,10 +8856,9 @@ impl EditorView {
             layout.bottom_anchor = None;
             layout.max_height = (layout.overlay_height - anchor_y).max(1.0);
         }
-        let main_menu = self.render_context_menu_panel("context-menu", layout, width, items, cx);
-
         let export_submenu_open =
             matches!(self.context_submenu, Some(ContextMenuKind::Export { .. }));
+        let main_menu = self.render_context_menu_panel("context-menu", layout, width, items, cx);
         let format_submenu_open = matches!(
             menu.kind,
             ContextMenuKind::Format | ContextMenuKind::Table { .. }
@@ -7191,6 +8866,7 @@ impl EditorView {
             && !self.format_toolbar_owns_hover_menu()
             && self.can_render_format_submenu();
         let submenu = if export_submenu_open || format_submenu_open {
+            self.generic_menu.rendering_submenu.set(true);
             let submenu_kind = self.context_submenu.as_ref().cloned();
             let submenu_items = match submenu_kind.as_ref() {
                 Some(ContextMenuKind::Export { source }) => {
@@ -7207,6 +8883,7 @@ impl EditorView {
                 }) => self.render_table_context_submenu(*table_start_line, *row, *col, None, cx),
                 _ => Vec::new(),
             };
+            self.generic_menu.rendering_submenu.set(false);
             let submenu_width = if export_submenu_open {
                 self.scaled(self.styles.context_menu.menu_export_width_px)
             } else if matches!(submenu_kind, Some(ContextMenuKind::Table { .. })) {
@@ -7331,6 +9008,9 @@ impl EditorView {
 
         div()
             .id("context-menu-anchor")
+            .when(self.context_menu_takes_focus(), |this| {
+                this.track_focus(self.context_menu_focus.handle(0))
+            })
             .absolute()
             .left(px(0.0))
             .top(px(0.0))
@@ -7463,6 +9143,167 @@ fn line_format_action(block_type: &BlockType) -> FormatMenuAction {
         BlockType::HorizontalRule => FormatMenuAction::HorizontalRule,
         BlockType::Table => FormatMenuAction::Table,
         BlockType::Normal | BlockType::Heading(_) => FormatMenuAction::Paragraph,
+    }
+}
+
+#[cfg(test)]
+mod format_toolbar_keyboard_tests {
+    #[cfg(feature = "gpui-test-support")]
+    use super::*;
+    #[cfg(feature = "gpui-test-support")]
+    use gpui::{Entity, Render};
+
+    #[cfg(feature = "gpui-test-support")]
+    struct Host {
+        editor: Entity<EditorView>,
+        interactive: bool,
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let toolbar = self.editor.update(cx, |editor, cx| {
+                editor.render_format_toolbar(500.0, 1.0, self.interactive, false, Some(0), cx)
+            });
+            div().tab_group().child(toolbar)
+        }
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn toolbar_buttons_accept_keyboard_activation(cx: &mut gpui::TestAppContext) {
+        let (host, cx) = cx.add_window_view(|_, cx| Host {
+            editor: cx.new(|cx| EditorView::new_with_mode(cx, true, false, Some("text"), false)),
+            interactive: true,
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.focus_next());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("space");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("space").unwrap(),
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let editor = host.read(cx).editor.read(cx);
+            assert_eq!(editor.buffer.text(), "# text");
+        });
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn toolbar_pointer_activation_preserves_selection(cx: &mut gpui::TestAppContext) {
+        let (host, cx) = cx.add_window_view(|_, cx| Host {
+            editor: cx.new(|cx| EditorView::new_with_mode(cx, true, false, Some("text"), false)),
+            interactive: true,
+        });
+        cx.update(|_, cx| {
+            let editor = host.read(cx).editor.clone();
+            editor.update(cx, |editor, _| {
+                editor.set_selection_range(0..4);
+            });
+        });
+        cx.run_until_parked();
+        let position = cx.debug_bounds(FMT_BOLD_SVG).unwrap().center();
+        cx.simulate_click(position, Default::default());
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(host.read(cx).editor.read(cx).buffer.text(), "**text**"));
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn toolbar_more_button_opens_keyboard_menu(cx: &mut gpui::TestAppContext) {
+        let (host, cx) = cx.add_window_view(|_, cx| Host {
+            editor: cx.new(|cx| {
+                let mut editor = EditorView::new_with_mode(cx, true, false, Some("text"), false);
+                editor.line_format_toolbar_line = Some(0);
+                editor.styles.ui.spec.animations_enabled = false;
+                editor
+            }),
+            interactive: true,
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.focus_next());
+        cx.run_until_parked();
+        for _ in 0..20 {
+            cx.simulate_keystrokes("tab");
+            cx.run_until_parked();
+        }
+        cx.simulate_keystrokes("space");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("space").unwrap(),
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let editor = host.read(cx).editor.read(cx);
+            assert!(matches!(
+                editor.context_menu.as_ref().map(|menu| &menu.kind),
+                Some(ContextMenuKind::FormatMore)
+            ));
+            assert!(editor.format_toolbar_menu_origin.is_some());
+        });
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn inactive_toolbar_buttons_cannot_be_activated(cx: &mut gpui::TestAppContext) {
+        let (host, cx) = cx.add_window_view(|_, cx| Host {
+            editor: cx.new(|cx| EditorView::new_with_mode(cx, true, false, Some("text"), false)),
+            interactive: false,
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.focus_next());
+        cx.simulate_keystrokes("space");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("space").unwrap(),
+        });
+        let position = cx.debug_bounds(FMT_BOLD_SVG).unwrap().center();
+        cx.simulate_click(position, Default::default());
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(host.read(cx).editor.read(cx).buffer.text(), "text"));
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn toolbar_table_adjustment_accepts_keyboard_activation(cx: &mut gpui::TestAppContext) {
+        let (host, cx) = cx.add_window_view(|_, cx| Host {
+            editor: cx.new(|cx| {
+                let mut editor = EditorView::new_with_mode(
+                    cx,
+                    true,
+                    false,
+                    Some("| A |\n| --- |\n| value |\n"),
+                    false,
+                );
+                editor.line_format_toolbar_line = Some(0);
+                editor.styles.ui.spec.animations_enabled = false;
+                editor
+            }),
+            interactive: true,
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.focus_prev());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("space");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("space").unwrap(),
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert!(matches!(
+                host.read(cx)
+                    .editor
+                    .read(cx)
+                    .context_menu
+                    .as_ref()
+                    .map(|menu| &menu.kind),
+                Some(ContextMenuKind::TableResize {
+                    table_start_line: 0
+                }),
+            ));
+        });
     }
 }
 

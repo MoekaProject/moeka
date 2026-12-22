@@ -168,6 +168,7 @@ impl EditorView {
         }
 
         self.language_picker_visible = true;
+        self.language_picker_previous_focus = window.focused(cx).map(|handle| handle.downgrade());
         self.language_picker_mode = mode;
         self.language_picker_anchor = match mode {
             LanguagePickerMode::Indentation => self.status_bar_indent_button_bounds.get(),
@@ -238,7 +239,15 @@ impl EditorView {
     pub(crate) fn close_language_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.language_picker_visible = false;
         self.language_picker_anchor = None;
-        window.focus(&self.focus_handle(cx));
+        if let Some(focus) = self
+            .language_picker_previous_focus
+            .take()
+            .and_then(|focus| focus.upgrade())
+        {
+            window.focus(&focus);
+        } else {
+            window.focus(&self.focus_handle(cx));
+        }
         cx.notify();
     }
 
@@ -299,6 +308,8 @@ impl EditorView {
             .cloned()
         else {
             self.language_picker_visible = false;
+            let previous = self.language_picker_previous_focus.take();
+            self.restore_previous_focus_later(previous, cx);
             cx.notify();
             return;
         };
@@ -310,6 +321,8 @@ impl EditorView {
             self.language_picker_visible = false;
             self.language_picker_anchor = None;
             self.set_indent_settings(settings, cx);
+            let previous = self.language_picker_previous_focus.take();
+            self.restore_previous_focus_later(previous, cx);
             return;
         }
 
@@ -332,6 +345,8 @@ impl EditorView {
         self.editor_left_aligned = is_code_or_text;
         self.language_picker_visible = false;
         self.language_picker_anchor = None;
+        let previous = self.language_picker_previous_focus.take();
+        self.restore_previous_focus_later(previous, cx);
         self.clear_active_tab_layout_cache();
         self.reparse();
         session_store::persist_session(self);

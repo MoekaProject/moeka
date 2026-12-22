@@ -314,8 +314,8 @@ impl Default for SessionsFile {
     }
 }
 
-pub(crate) fn load_sessions() -> SessionsFile {
-    load_yaml_file::<SessionsFile>(&config_paths::sessions_file_path()).unwrap_or_default()
+pub(crate) fn load_sessions_checked() -> io::Result<SessionsFile> {
+    load_yaml_file::<SessionsFile>(&config_paths::sessions_file_path())
 }
 
 pub(crate) fn save_sessions(sessions: &SessionsFile) {
@@ -398,6 +398,26 @@ fn default_schema_version() -> u32 {
     CONFIG_SCHEMA_VERSION
 }
 
+fn backup_corrupt_yaml_file(path: &Path, content: &str) -> io::Result<PathBuf> {
+    let base_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("config.yaml");
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut candidate = parent.join(format!("{base_name}.corrupt"));
+    if candidate.exists() {
+        for index in 1..=1000u32 {
+            let next = parent.join(format!("{base_name}.corrupt.{index}"));
+            if !next.exists() {
+                candidate = next;
+                break;
+            }
+        }
+    }
+    file_ops::atomic_write(&candidate, content.as_bytes())?;
+    Ok(candidate)
+}
+
 fn load_yaml_file<T: serde::de::DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
     let content = match fs::read_to_string(path) {
         Ok(content) => content,
@@ -408,7 +428,18 @@ fn load_yaml_file<T: serde::de::DeserializeOwned + Default>(path: &Path) -> io::
         Ok(value) => Ok(value),
         Err(error) => {
             log_error!("failed to parse {}: {error}", path.display());
-            Ok(T::default())
+            match backup_corrupt_yaml_file(path, &content) {
+                Ok(backup) => log_error!(
+                    "backed up unreadable config {} to {}",
+                    path.display(),
+                    backup.display()
+                ),
+                Err(backup_error) => log_error!(
+                    "failed to back up unreadable config {}: {backup_error}",
+                    path.display()
+                ),
+            }
+            Err(io::Error::new(io::ErrorKind::InvalidData, error))
         }
     }
 }
@@ -850,14 +881,20 @@ mod tests {
     }
 
     #[test]
-    fn invalid_yaml_falls_back_to_default_config() {
+    fn invalid_yaml_backs_up_file_and_returns_error() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("settings.yaml");
-        fs::write(&path, "settings: [unterminated").unwrap();
+        let corrupt = "settings: [unterminated";
+        fs::write(&path, corrupt).unwrap();
 
-        let loaded = load_yaml_file::<SettingsFile>(&path).unwrap();
+        let err = load_yaml_file::<SettingsFile>(&path).unwrap_err();
 
-        assert_eq!(loaded, SettingsFile::default());
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(fs::read_to_string(&path).unwrap(), corrupt);
+        assert_eq!(
+            fs::read_to_string(dir.path().join("settings.yaml.corrupt")).unwrap(),
+            corrupt
+        );
     }
 
     #[test]
@@ -931,5 +968,25 @@ mod tests {
         let loaded = load_yaml_file::<SessionsFile>(&path).unwrap();
 
         assert_eq!(loaded.sessions, config.sessions);
+    }
+
+    #[test]
+    fn parse_failure_backs_up_corrupt_yaml_and_returns_error() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("sessions.yaml");
+        let corrupt = "version: [unterminated\n";
+        fs::write(&path, corrupt).unwrap();
+
+        let err = load_yaml_file::<SessionsFile>(&path).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(fs::read_to_string(&path).unwrap(), corrupt);
+
+        let backup = dir.path().join("sessions.yaml.corrupt");
+        assert_eq!(fs::read_to_string(&backup).unwrap(), corrupt);
+
+        let second_err = load_yaml_file::<SessionsFile>(&path).unwrap_err();
+        assert_eq!(second_err.kind(), io::ErrorKind::InvalidData);
+        let second_backup = dir.path().join("sessions.yaml.corrupt.1");
+        assert_eq!(fs::read_to_string(&second_backup).unwrap(), corrupt);
     }
 }

@@ -773,7 +773,7 @@ mod tests {
     fn starred_filter_matches_unicode_and_extensions_and_clear_button_restores_lists(
         cx: &mut gpui::TestAppContext,
     ) {
-        use gpui::{AppContext, MouseButton, MouseDownEvent, point};
+        use gpui::{AppContext, point};
         cx.update(|cx| {
             cx.bind_keys([gpui::KeyBinding::new(
                 "escape",
@@ -877,11 +877,7 @@ mod tests {
                     px(editor.scaled(ss.sidebar_header_height_px * 0.5)),
                 )
             });
-            window_cx.simulate_event(MouseDownEvent {
-                position,
-                button: MouseButton::Left,
-                ..Default::default()
-            });
+            window_cx.simulate_click(position, Default::default());
             window_cx.run_until_parked();
             window_cx.update(|window, cx| {
                 let editor = editor.read(cx);

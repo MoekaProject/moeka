@@ -142,6 +142,7 @@ impl EditorView {
             self.close_quick_open(window, cx);
             return;
         }
+        self.quick_open_previous_focus = window.focused(cx).map(|handle| handle.downgrade());
 
         if self.quick_open_editor.is_none() {
             let styles = self.quick_open_text_input_styles();
@@ -170,7 +171,8 @@ impl EditorView {
                         this.quick_open_visible = false;
                         this.quick_open_task = None;
                         this.reset_quick_open_state(cx);
-                        this.pending_editor_focus = true;
+                        let previous = this.quick_open_previous_focus.take();
+                        this.restore_previous_focus_later(previous, cx);
                         cx.notify();
                     }
                     crate::text_input::TextInputEvent::MoveUp => {
@@ -219,7 +221,15 @@ impl EditorView {
         self.quick_open_visible = false;
         self.quick_open_task = None;
         self.reset_quick_open_state(cx);
-        window.focus(&self.focus_handle(cx));
+        if let Some(focus) = self
+            .quick_open_previous_focus
+            .take()
+            .and_then(|focus| focus.upgrade())
+        {
+            window.focus(&focus);
+        } else {
+            window.focus(&self.focus_handle(cx));
+        }
         cx.notify();
     }
 

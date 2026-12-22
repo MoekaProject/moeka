@@ -80,7 +80,7 @@ impl Switch {
             .bg(track_background)
             .group_hover("switch", move |style| style.bg(track_hover_background))
             .when(self.state.focus_visible, |track| {
-                track.shadow(styles.ring.shadows(scale, self.state.invalid))
+                track.shadow(styles.ring.shadows(scale))
             });
         let invalid = self.state.invalid;
         let track = super::motion::transition(
@@ -143,8 +143,10 @@ impl Switch {
             },
         );
 
-        div()
+        let debug_id = self.id.clone();
+        let control = div()
             .id(self.id)
+            .debug_selector(move || debug_id.to_string())
             .group("switch")
             .w_full()
             .h(scaled(styles.row_height_px))
@@ -168,7 +170,8 @@ impl Switch {
                     .text_size(scaled(styles.label_font_size_px))
                     .text_color(colors.description)
                     .child(self.description),
-            )
+            );
+        super::interaction::focusable_control(control, interactive, styles.ring.shadows(scale))
     }
 }
 
@@ -176,6 +179,78 @@ impl Switch {
 mod tests {
     use super::interpolate_hsla;
     use crate::{style::Styles, theme::ThemeKind};
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn disabled_switch_is_skipped_and_cannot_activate(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, Render, Window, div, prelude::*};
+        use std::{cell::Cell, rc::Rc};
+
+        struct SwitchHarness {
+            styles: crate::style::SwitchStyles,
+            disabled_clicks: Rc<Cell<usize>>,
+        }
+        impl Render for SwitchHarness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let disabled_clicks = self.disabled_clicks.clone();
+                div()
+                    .tab_group()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        super::Switch::new(
+                            "before",
+                            Default::default(),
+                            "Before",
+                            1.0,
+                            self.styles,
+                        )
+                        .render(),
+                    )
+                    .child(
+                        super::Switch::new(
+                            "disabled",
+                            crate::style::ControlState {
+                                disabled: true,
+                                ..Default::default()
+                            },
+                            "Disabled",
+                            1.0,
+                            self.styles,
+                        )
+                        .render()
+                        .on_click(move |_, _, _| disabled_clicks.set(disabled_clicks.get() + 1)),
+                    )
+                    .child(
+                        super::Switch::new("after", Default::default(), "After", 1.0, self.styles)
+                            .render(),
+                    )
+            }
+        }
+        let theme = ThemeKind::OneDark.build();
+        let styles = Styles::from_theme(&theme, &theme).switch;
+        let disabled_clicks = Rc::new(Cell::new(0));
+        let (_, cx) = cx.add_window_view(|_, _| SwitchHarness {
+            styles,
+            disabled_clicks: disabled_clicks.clone(),
+        });
+        cx.run_until_parked();
+        let before = cx.debug_bounds("before").unwrap().center();
+        cx.simulate_click(before, Default::default());
+        cx.run_until_parked();
+        let first = cx.update(|window, cx| window.focused(cx).unwrap());
+        let disabled = cx.debug_bounds("disabled").unwrap().center();
+        cx.simulate_click(disabled, Default::default());
+        cx.update(|window, cx| assert_eq!(window.focused(cx), Some(first.clone())));
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        let last = cx.update(|window, cx| window.focused(cx).unwrap());
+        assert_ne!(first, last);
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked();
+        cx.update(|window, cx| assert_eq!(window.focused(cx), Some(first)));
+        assert_eq!(disabled_clicks.get(), 0);
+    }
 
     #[test]
     fn switch_disabled_and_loading_states_reach_native_control() {

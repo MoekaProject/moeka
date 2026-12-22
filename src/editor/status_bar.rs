@@ -1,4 +1,4 @@
-use gpui::{AnyElement, Context, MouseButton, MouseDownEvent, div, prelude::*, px};
+use gpui::{AnyElement, Context, div, prelude::*, px};
 
 use crate::markdown::{self, BlockType};
 
@@ -338,38 +338,7 @@ impl EditorView {
                 )
             );
         let ss = self.styles.status_bar();
-        let button = crate::ui::button::button_frame(
-            self.styles.status_button(),
-            crate::style::ControlState {
-                open,
-                ..Default::default()
-            },
-            self.ui_scale,
-        )
-        .when(!ss.floating_items, |this| {
-            this.border_l(px(ss.border_width_px))
-                .border_color(ss.border)
-        })
-        .gap(px(0.0))
-        .child(div().text_color(title_color).child(format!("{}: ", title)))
-        .child(div().text_color(value_color).child(value))
-        .when_some(action, |this, action| {
-            this.on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    match action {
-                        StatusBarAction::OpenIndentationMenu => {
-                            this.open_indentation_picker(event.position, window, cx);
-                        }
-                        StatusBarAction::OpenLanguagePicker => {
-                            this.open_language_picker(event.position, window, cx);
-                        }
-                    }
-                }),
-            )
-        })
-        .into_any_element();
+        let style = self.styles.status_button();
         let bounds_cell = match action {
             Some(StatusBarAction::OpenIndentationMenu) => {
                 Some(self.status_bar_indent_button_bounds.clone())
@@ -379,6 +348,63 @@ impl EditorView {
             }
             None => None,
         };
+        let button_id = match action {
+            Some(StatusBarAction::OpenIndentationMenu) => "status-bar-indentation",
+            Some(StatusBarAction::OpenLanguagePicker) => "status-bar-language",
+            None => "status-bar-item",
+        };
+        let click_bounds = bounds_cell.clone();
+        let button = crate::ui::interaction::focusable_control(
+            crate::ui::button::button_frame(
+                style,
+                crate::style::ControlState {
+                    open,
+                    ..Default::default()
+                },
+                self.ui_scale,
+            )
+            .id(button_id),
+            action.is_some(),
+            style.ring.shadows(self.ui_scale),
+        )
+        .debug_selector(move || button_id.to_string())
+        .when(!ss.floating_items, |this| {
+            this.border_l(px(ss.border_width_px))
+                .border_color(ss.border)
+        })
+        .gap(px(0.0))
+        .child(div().text_color(title_color).child(format!("{}: ", title)))
+        .child(div().text_color(value_color).child(value))
+        .when_some(action, |this, action| {
+            this.on_click(
+                cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    let position = match event {
+                        gpui::ClickEvent::Mouse(mouse) => mouse.down.position,
+                        gpui::ClickEvent::Keyboard(_) => click_bounds
+                            .as_ref()
+                            .and_then(|cell| cell.get())
+                            .map(|bounds| bounds.center())
+                            .unwrap_or_else(|| {
+                                gpui::point(
+                                    px(this.last_window_width - 8.0),
+                                    px(this.last_window_height - this.status_bar_height()),
+                                )
+                            }),
+                    };
+                    match action {
+                        StatusBarAction::OpenIndentationMenu => {
+                            this.open_indentation_picker(position, window, cx);
+                        }
+                        StatusBarAction::OpenLanguagePicker => {
+                            this.open_language_picker(position, window, cx);
+                        }
+                    }
+                }),
+            )
+        })
+        .into_any_element();
         div()
             .h_full()
             .flex_none()

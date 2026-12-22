@@ -165,14 +165,14 @@ impl EditorView {
         tooltip_title: &'static str,
         shortcut: Option<SharedString>,
         cx: &mut Context<Self>,
-        handler: impl Fn(&mut Self, &MouseDownEvent, &mut gpui::Window, &mut Context<Self>) + 'static,
+        handler: impl Fn(&mut Self, &gpui::ClickEvent, &mut gpui::Window, &mut Context<Self>) + 'static,
     ) -> AnyElement {
         let ss = &self.styles.sidebar;
-        let button = crate::ui::button::icon_button(
-            id,
-            self.styles.sidebar_header_action(),
-            Default::default(),
-            self.ui_scale,
+        let style = self.styles.sidebar_header_action();
+        let button = crate::ui::interaction::focusable_control(
+            crate::ui::button::icon_button(id, style, Default::default(), self.ui_scale),
+            true,
+            style.ring.shadows(self.ui_scale),
         )
         .debug_selector(|| id.to_string())
         .child(crate::ui::decoration::icon(
@@ -182,13 +182,15 @@ impl EditorView {
             ),
             icon_path,
         ))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+        .on_click(
+            cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                 cx.stop_propagation();
                 handler(this, event, window, cx);
             }),
         );
+        let button = div()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(button);
         tooltip::with_tooltip(button, cx.entity().clone(), tooltip_title, shortcut)
     }
 
@@ -200,7 +202,7 @@ impl EditorView {
         tooltip_title: &'static str,
         shortcut: Option<SharedString>,
         cx: &mut Context<Self>,
-        handler: impl Fn(&mut Self, &MouseDownEvent, &mut gpui::Window, &mut Context<Self>) + 'static,
+        handler: impl Fn(&mut Self, &gpui::ClickEvent, &mut gpui::Window, &mut Context<Self>) + 'static,
     ) -> AnyElement {
         let ss = &self.styles.sidebar;
         let icon_color = if is_active {
@@ -208,11 +210,11 @@ impl EditorView {
         } else {
             ss.sidebar_top_button_inactive_color
         };
-        let button = crate::ui::button::icon_button(
-            id,
-            self.styles.sidebar_top_action(is_active),
-            Default::default(),
-            self.ui_scale,
+        let style = self.styles.sidebar_top_action(is_active);
+        let button = crate::ui::interaction::focusable_control(
+            crate::ui::button::icon_button(id, style, Default::default(), self.ui_scale),
+            true,
+            style.ring.shadows(self.ui_scale),
         )
         .w(px(self.scaled(ss.sidebar_top_button_width_px)))
         .child(crate::ui::decoration::icon(
@@ -222,13 +224,15 @@ impl EditorView {
             ),
             icon_path,
         ))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+        .on_click(
+            cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                 cx.stop_propagation();
                 handler(this, event, window, cx);
             }),
         );
+        let button = div()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(button);
         tooltip::with_tooltip(button, cx.entity().clone(), tooltip_title, shortcut)
     }
 
@@ -256,7 +260,7 @@ impl EditorView {
                 None,
                 cx,
                 |this, event, _window, cx| {
-                    this.open_sidebar_sort_menu(event.position, cx);
+                    this.open_sidebar_sort_menu(event.position(), cx);
                 },
             ))
             .child(self.render_sidebar_header_action_button(
@@ -266,7 +270,7 @@ impl EditorView {
                 None,
                 cx,
                 |this, event, _window, cx| {
-                    this.open_sidebar_create_menu(event.position, cx);
+                    this.open_sidebar_create_menu(event.position(), cx);
                 },
             ))
             .into_any_element()
@@ -373,50 +377,50 @@ impl EditorView {
                     .border_color(separator.color)
             })
             .child(
-                crate::ui::list::tree_row(
-                    self.styles.sidebar_tree_row(),
-                    Default::default(),
-                    self.ui_scale,
-                )
-                .h_full()
-                .id("sidebar-settings")
-                .debug_selector(|| "sidebar-settings".into())
-                .pl(px(self.scaled(ss.sidebar_root_padding_x_px)))
-                .pr(px(self.scaled(ss.sidebar_item_padding_right_px)))
-                .flex()
-                .items_center()
-                .gap(px(self.scaled(ss.sidebar_item_gap_px)))
-                .child(
-                    gpui::svg()
-                        .path("assets/icons/appearance/setting.svg")
-                        .size(px(self.scaled(ss.sidebar_header_root_icon_size_px)))
-                        .flex_none()
-                        .text_color(ss.sidebar_item_icon_color),
-                )
-                .child(
-                    crate::ui::typography::label(
-                        self.styles.workspace_root_label(false),
+                crate::ui::interaction::focusable_control(
+                    crate::ui::list::tree_row(
+                        self.styles.sidebar_tree_row(),
+                        Default::default(),
                         self.ui_scale,
                     )
-                    .min_w(px(0.0))
-                    .truncate()
-                    .child(self.t(crate::i18n::TextKey::SettingsTitle)),
+                    .h_full()
+                    .id("sidebar-settings")
+                    .debug_selector(|| "sidebar-settings".into())
+                    .pl(px(self.scaled(ss.sidebar_root_padding_x_px)))
+                    .pr(px(self.scaled(ss.sidebar_item_padding_right_px)))
+                    .flex()
+                    .items_center()
+                    .gap(px(self.scaled(ss.sidebar_item_gap_px)))
+                    .child(
+                        gpui::svg()
+                            .path("assets/icons/appearance/setting.svg")
+                            .size(px(self.scaled(ss.sidebar_header_root_icon_size_px)))
+                            .flex_none()
+                            .text_color(ss.sidebar_item_icon_color),
+                    )
+                    .child(
+                        crate::ui::typography::label(
+                            self.styles.workspace_root_label(false),
+                            self.ui_scale,
+                        )
+                        .min_w(px(0.0))
+                        .truncate()
+                        .child(self.t(crate::i18n::TextKey::SettingsTitle)),
+                    ),
+                    true,
+                    self.styles.ui.control.ring.shadows(self.ui_scale),
                 )
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                        this.open_context_menu(
-                            ContextMenu {
-                                position: gpui::point(px(0.0), px(0.0)),
-                                kind: ContextMenuKind::SidebarSettings,
-                            },
-                            false,
-                            cx,
-                        );
-                    }),
-                ),
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.open_context_menu(
+                        ContextMenu {
+                            position: gpui::point(px(0.0), px(0.0)),
+                            kind: ContextMenuKind::SidebarSettings,
+                        },
+                        false,
+                        cx,
+                    );
+                })),
             )
             .into_any_element()
     }
@@ -432,52 +436,55 @@ impl EditorView {
         let title_color = ss.sidebar_header_text_color;
         let is_collapsed = self.sidebar_starred_collapsed;
 
-        let header = div()
-            .w_full()
-            .h(px(self.scaled(ss.sidebar_header_height_px)))
-            .px(px(self.scaled(ss.sidebar_header_padding_right_px)))
-            .pl(px(self.scaled(ss.sidebar_header_padding_left_px)))
-            .flex()
-            .items_center()
-            .gap(px(self.scaled(ss.sidebar_header_gap_px)))
-            .flex_none()
-            .hover(move |style| style.bg(header_hover_bg))
-            .cursor(CursorStyle::Arrow)
-            .child(crate::ui::decoration::icon(
-                crate::style::IconStyle::new(
-                    f32::from(px(self.scaled(ss.sidebar_header_star_icon_size_px))),
-                    icon_color,
-                ),
-                FILETREE_STAR_SVG_PATH,
-            ))
-            .child(
-                crate::ui::typography::label(
-                    crate::style::TextStyle::new(
-                        f32::from(px(self.scaled(ss.sidebar_header_font_size_px))),
-                        title_color,
+        let header = crate::ui::interaction::focusable_control(
+            div()
+                .id("sidebar-starred-toggle")
+                .debug_selector(|| "sidebar-starred-toggle".into())
+                .w_full()
+                .h(px(self.scaled(ss.sidebar_header_height_px)))
+                .px(px(self.scaled(ss.sidebar_header_padding_right_px)))
+                .pl(px(self.scaled(ss.sidebar_header_padding_left_px)))
+                .flex()
+                .items_center()
+                .gap(px(self.scaled(ss.sidebar_header_gap_px)))
+                .flex_none()
+                .hover(move |style| style.bg(header_hover_bg))
+                .cursor(CursorStyle::Arrow)
+                .child(crate::ui::decoration::icon(
+                    crate::style::IconStyle::new(
+                        f32::from(px(self.scaled(ss.sidebar_header_star_icon_size_px))),
+                        icon_color,
                     ),
-                    1.0,
-                )
-                .flex_1()
-                .min_w(px(0.0))
-                .overflow_hidden()
-                .truncate()
-                .child(self.t(crate::i18n::TextKey::StarredFiles)),
-            )
-            .when(is_collapsed && !starred_files.is_empty(), |this| {
-                this.child(self.render_sidebar_count_badge(
-                    starred_files.len(),
-                    true,
-                    self.sidebar_header_badge_right_margin(),
+                    FILETREE_STAR_SVG_PATH,
                 ))
-            })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.toggle_starred_section(cx);
+                .child(
+                    crate::ui::typography::label(
+                        crate::style::TextStyle::new(
+                            f32::from(px(self.scaled(ss.sidebar_header_font_size_px))),
+                            title_color,
+                        ),
+                        1.0,
+                    )
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .truncate()
+                    .child(self.t(crate::i18n::TextKey::StarredFiles)),
+                )
+                .when(is_collapsed && !starred_files.is_empty(), |this| {
+                    this.child(self.render_sidebar_count_badge(
+                        starred_files.len(),
+                        true,
+                        self.sidebar_header_badge_right_margin(),
+                    ))
                 }),
-            );
+            true,
+            self.styles.ui.control.ring.shadows(self.ui_scale),
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            cx.stop_propagation();
+            this.toggle_starred_section(cx);
+        }));
 
         div()
             .id("sidebar-starred-section")
@@ -539,7 +546,12 @@ impl EditorView {
                                     })
                                     .collect::<Vec<_>>(),
                             )
-                            .child(div().h(px(visible.bottom_spacer_px)).flex_none()),
+                            .child(div().h(px(visible.bottom_spacer_px)).flex_none())
+                            .child(
+                                div()
+                                    .h(px(self.scaled(ss.sidebar_bottom_spacer_height_px)))
+                                    .flex_none(),
+                            ),
                     )
                 },
             )

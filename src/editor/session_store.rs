@@ -90,9 +90,23 @@ fn run_session_writer(
     }
 }
 
-fn session_cache() -> &'static Mutex<config_store::SessionsFile> {
-    static CACHE: OnceLock<Mutex<config_store::SessionsFile>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(config_store::load_sessions()))
+struct SessionCacheState {
+    config: config_store::SessionsFile,
+    load_failed: bool,
+}
+
+fn session_cache() -> &'static Mutex<SessionCacheState> {
+    static CACHE: OnceLock<Mutex<SessionCacheState>> = OnceLock::new();
+    CACHE.get_or_init(|| match config_store::load_sessions_checked() {
+        Ok(config) => Mutex::new(SessionCacheState {
+            config,
+            load_failed: false,
+        }),
+        Err(_) => Mutex::new(SessionCacheState {
+            config: config_store::SessionsFile::default(),
+            load_failed: true,
+        }),
+    })
 }
 
 fn session_writer() -> &'static mpsc::Sender<SessionWrite> {
@@ -111,11 +125,29 @@ pub(crate) fn flush_session_writes() {
     }
 }
 
-pub(crate) fn persist_session(editor: &EditorView) {
-    let mut cached = session_cache()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let config = &mut *cached;
+fn is_empty_default_editor(editor: &EditorView) -> bool {
+    editor.workspaces.is_empty()
+        && editor.remote_workspace.is_none()
+        && editor.parked_remote_workspaces.is_empty()
+        && editor.ssh_restore.is_none()
+        && editor.ssh_restore_more.is_empty()
+        && is_default_welcome_session(editor)
+}
+
+fn apply_persist_session(
+    cached: &mut SessionCacheState,
+    editor: &EditorView,
+) -> Option<config_store::SessionsFile> {
+    if !editor.session_persistence_enabled {
+        return None;
+    }
+    if cached.load_failed {
+        if is_empty_default_editor(editor) {
+            return None;
+        }
+        cached.load_failed = false;
+    }
+    let config = &mut cached.config;
     config.workspaces.roots = editor.workspaces.clone();
     config.workspaces.order = editor.workspace_strip_order.clone();
     config.workspaces.ssh = editor
@@ -169,7 +201,19 @@ pub(crate) fn persist_session(editor: &EditorView) {
             .workspace_sessions
             .insert(editor.live_view_key(), session);
     }
-    let snapshot = config.clone();
+    Some(config.clone())
+}
+
+pub(crate) fn persist_session(editor: &EditorView) {
+    if !editor.session_persistence_enabled {
+        return;
+    }
+    let mut cached = session_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(snapshot) = apply_persist_session(&mut cached, editor) else {
+        return;
+    };
     let _ = session_writer().send(SessionWrite::Save(snapshot.clone()));
     drop(cached);
     persist_workspace_bookmarks(&snapshot.workspaces);
@@ -196,6 +240,63 @@ fn workspace_session_record(
         pane_layout: Some(layout_record),
         focused_pane_leaf: layout.leaf_ids().iter().position(|id| *id == focused),
     }
+}
+
+#[cfg(all(test, feature = "gpui-test-support"))]
+#[gpui::test]
+fn editor_without_session_does_not_overwrite_saved_session_cache(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+    let saved_root = PathBuf::from("/tmp/saved-workspace");
+    let mut saved = config_store::SessionsFile::default();
+    saved.workspaces.roots = vec![saved_root.clone()];
+    saved
+        .workspaces
+        .bookmarks
+        .insert(saved_root.clone(), "bookmark-data".to_string());
+    saved
+        .workspace_sessions
+        .insert(saved_root.clone(), SessionConfig::default());
+    let mut cache = SessionCacheState {
+        config: saved.clone(),
+        load_failed: false,
+    };
+
+    let view = cx.update(|cx| cx.new(EditorView::new_without_session));
+    view.read_with(cx, |editor, _| {
+        assert!(!editor.session_persistence_enabled);
+        assert!(apply_persist_session(&mut cache, editor).is_none());
+    });
+    assert_eq!(cache.config.workspaces.roots, saved.workspaces.roots);
+    assert_eq!(
+        cache.config.workspaces.bookmarks,
+        saved.workspaces.bookmarks
+    );
+    assert_eq!(
+        cache.config.workspace_sessions.len(),
+        saved.workspace_sessions.len()
+    );
+}
+
+#[cfg(all(test, feature = "gpui-test-support"))]
+#[gpui::test]
+fn failed_session_load_does_not_overwrite_with_default_empty_state(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+    let mut cache = SessionCacheState {
+        config: config_store::SessionsFile::default(),
+        load_failed: true,
+    };
+
+    let view = cx.update(|cx| cx.new(EditorView::new_without_session));
+    view.update(cx, |editor, _| {
+        editor.session_persistence_enabled = true;
+        assert!(apply_persist_session(&mut cache, editor).is_none());
+        assert!(cache.load_failed);
+
+        editor.workspaces.push(PathBuf::from("/tmp/new-workspace"));
+        let persisted = apply_persist_session(&mut cache, editor);
+        assert!(persisted.is_some());
+        assert!(!cache.load_failed);
+    });
 }
 
 #[cfg(all(test, feature = "gpui-test-support"))]
@@ -341,11 +442,12 @@ fn persist_workspace_bookmarks(workspaces: &config_store::WorkspaceConfig) {
                         Ok(Some(bookmark)) => {
                             let mut cached =
                                 session_cache().lock().unwrap_or_else(|e| e.into_inner());
-                            if !cached.workspaces.roots.contains(&root) {
+                            if cached.load_failed || !cached.config.workspaces.roots.contains(&root)
+                            {
                                 return;
                             }
-                            cached.workspaces.bookmarks.insert(root, bookmark);
-                            let snapshot = cached.clone();
+                            cached.config.workspaces.bookmarks.insert(root, bookmark);
+                            let snapshot = cached.config.clone();
                             let _ = session_writer().send(SessionWrite::Save(snapshot));
                             drop(cached);
                         }
@@ -436,6 +538,7 @@ pub(crate) fn restore_session(editor: &mut EditorView, cx: &mut Context<EditorVi
     let config = session_cache()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
+        .config
         .clone();
     restore_session_config(editor, config, cx);
     editor.resume_ssh_workspace(cx);
@@ -712,6 +815,7 @@ fn schedule_workspace_access(editor: &mut EditorView, root: PathBuf, cx: &mut Co
                     session_cache()
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
+                        .config
                         .workspaces
                         .bookmarks
                         .remove(&access_root);
@@ -794,13 +898,17 @@ fn relocate_restoring_workspace(
     }
     {
         let mut cached = session_cache().lock().unwrap_or_else(|e| e.into_inner());
-        let bookmarks = std::mem::take(&mut cached.workspaces.bookmarks);
+        let bookmarks = std::mem::take(&mut cached.config.workspaces.bookmarks);
         for (root, bookmark) in bookmarks {
             let relocated = root
                 .strip_prefix(from)
                 .map(|relative| to.join(relative))
                 .unwrap_or(root);
-            cached.workspaces.bookmarks.insert(relocated, bookmark);
+            cached
+                .config
+                .workspaces
+                .bookmarks
+                .insert(relocated, bookmark);
         }
     }
     if editor.sidebar_root == from {

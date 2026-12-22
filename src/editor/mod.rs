@@ -54,6 +54,8 @@ mod render;
 mod render_pane;
 mod resource_transfer;
 mod scaling;
+#[cfg(target_os = "macos")]
+pub(crate) use scaling::apply_macos_content_corner_radius_for_window;
 mod scrollbar;
 mod search;
 mod search_index;
@@ -417,7 +419,12 @@ pub(crate) enum ContextMenuKind {
     Tab {
         tab_id: String,
     },
-    Image,
+    Image {
+        pane_id: PaneId,
+        tab_id: Option<String>,
+        path: Option<PathBuf>,
+        generation: u64,
+    },
     Pdf {
         tab_id: String,
         content_id: usize,
@@ -810,6 +817,20 @@ pub(crate) struct Dialog {
     #[allow(dead_code)]
     pub is_danger: bool,
     pub action: DialogAction,
+}
+
+impl Dialog {
+    fn focusable_buttons(&self) -> Vec<usize> {
+        let mut visible = Vec::with_capacity(3);
+        if !self.cancel_label.is_empty() {
+            visible.push(0);
+        }
+        visible.push(1);
+        if self.save_label.is_some() {
+            visible.push(2);
+        }
+        visible
+    }
 }
 
 enum ClipboardPasteOutcome {
@@ -2286,6 +2307,7 @@ pub struct EditorView {
     pub(super) ssh_restore_errors: HashMap<String, String>,
     pub(crate) remote_documents: HashMap<String, remote::RemoteDocument>,
     pub(crate) remote_input: Option<remote::RemoteInput>,
+    remote_input_button_focus: [gpui::FocusHandle; 2],
     pub(crate) remote_sidebar_edit: Option<remote::RemoteSidebarEditMode>,
     pub(crate) remote_generation: u64,
     pub(crate) remote_input_generation: u64,
@@ -2298,8 +2320,10 @@ pub struct EditorView {
     pub buffer: Buffer,
     pub cursor: Cursor,
     pub(crate) extra_cursors: Vec<Cursor>,
+    pub(crate) window_focus_handle: FocusHandle,
     pub(crate) focus_handle: FocusHandle,
     pub(crate) embedded_editor: bool,
+    pub(crate) session_persistence_enabled: bool,
     /// Layout-accurate content height recorded during element prepaint, used
     /// by embedded containers so their measured height never
     /// oscillates between estimated and shaped layouts while typing.
@@ -2330,6 +2354,9 @@ pub struct EditorView {
     pub(crate) last_scroll_cursor_visual_x: Option<f32>,
     pub(crate) wrap_boundary_affinity: Option<WrapBoundaryAffinity>,
     pub(crate) line_display_info: LineDisplayCache,
+    pub(crate) shaped_text_cache: RefCell<element::ShapedTextCache>,
+    pub(crate) table_layout_cache: RefCell<element::TableLayoutCache>,
+    pub(crate) last_minimap_snapshot_signature: Cell<Option<u64>>,
     pub(crate) visible_line_geometry: Vec<(usize, f32, f32)>,
     pub(crate) visible_geometry_viewport: Option<(Point<Pixels>, f32)>,
     pub(crate) painted_ime_caret: Option<input_entity::PaintedImeCaret>,
@@ -2531,6 +2558,20 @@ pub struct EditorView {
     pub(crate) last_mouse_down_target: Option<(Point<Pixels>, usize)>,
     pub(crate) selection_drag_has_moved: bool,
     pub(crate) context_menu: Option<ContextMenu>,
+    context_menu_focus: crate::ui::interaction::FocusScope,
+    preview_overlay_focus: crate::ui::interaction::FocusScope,
+    quick_open_previous_focus: Option<gpui::WeakFocusHandle>,
+    language_picker_previous_focus: Option<gpui::WeakFocusHandle>,
+    context_menu_key_subscription: Option<gpui::Subscription>,
+    workspace_menu_selected: Option<usize>,
+    generic_menu: menus::GenericMenuState,
+    format_toolbar_menu_origin: Option<(PaneId, Option<String>, String, usize)>,
+    workspace_menu_action_selected: Option<menus::WorkspaceMenuAction>,
+    workspace_menu_scroll: ScrollHandle,
+    resource_menu_selected: Option<menus::ResourceMenuEntry>,
+    tab_menu_selected: Option<menus::TabMenuAction>,
+    resource_export_selected: Option<usize>,
+    resource_export_scroll: ScrollHandle,
     pub(crate) suppress_next_editor_mouse_up: bool,
     pub(crate) context_submenu: Option<ContextMenuKind>,
     pub(crate) context_submenu_aim: Option<ContextSubmenuAim>,
@@ -2669,6 +2710,8 @@ pub struct EditorView {
     pub(crate) tab_navigation_index: usize,
     pub(crate) tab_navigation_suspended: bool,
     pub(crate) dialog: Option<Dialog>,
+    dialog_focus: crate::ui::interaction::FocusScope,
+    _dialog_key_interceptor: gpui::Subscription,
     pub(crate) notifications: Vec<notifications::Notification>,
     pub(crate) next_notification_id: usize,
     pub(crate) session_restore: session_store::SessionRestoreState,
@@ -2978,6 +3021,8 @@ pub struct EditorView {
 
     // Settings panel state
     pub(crate) settings_scroll_handle: ScrollHandle,
+    settings_header_scroll_handle: ScrollHandle,
+    settings_variables_scroll_handle: ScrollHandle,
     pending_settings_section: Rc<Cell<Option<settings_panel::SettingsSection>>>,
     pub(crate) settings_theme_dark_mode: bool,
     pub(crate) settings_font_picker: Option<settings_panel::FontPickerState>,
@@ -3171,6 +3216,35 @@ impl EditorView {
             app_settings.minimap_position,
             app_settings.minimap_last_side,
         );
+        let editor = cx.weak_entity();
+        let dialog_key_interceptor = cx.intercept_keystrokes(move |event, window, cx| {
+            let Some(editor) = editor.upgrade() else {
+                return;
+            };
+            let editor = editor.read(cx);
+            if editor.dialog.is_none()
+                || !editor
+                    .presentation_window
+                    .is_some_and(|handle| handle.window_id() == window.window_handle().window_id())
+                || editor.dialog_focus.focused(window).is_none()
+            {
+                return;
+            }
+            let key = event.keystroke.key.as_str();
+            let modifiers = event.keystroke.modifiers;
+            let allowed = (modifiers == gpui::Modifiers::none()
+                && matches!(key, "tab" | "enter" | "space" | "escape"))
+                || (key == "tab"
+                    && modifiers
+                        == gpui::Modifiers {
+                            shift: true,
+                            ..Default::default()
+                        });
+            if !allowed {
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+        });
         let mut this = Self {
             remote_workspace: None,
             parked_remote_workspaces: Vec::new(),
@@ -3183,6 +3257,7 @@ impl EditorView {
             ssh_restore_errors: HashMap::new(),
             remote_documents: HashMap::new(),
             remote_input: None,
+            remote_input_button_focus: [cx.focus_handle(), cx.focus_handle()],
             remote_sidebar_edit: None,
             remote_generation: 0,
             remote_input_generation: 0,
@@ -3193,8 +3268,10 @@ impl EditorView {
             buffer,
             cursor: Cursor::new(),
             extra_cursors: Vec::new(),
+            window_focus_handle: cx.focus_handle(),
             focus_handle: cx.focus_handle(),
             embedded_editor,
+            session_persistence_enabled: !embedded_editor && restore_session,
             embedded_content_height: Cell::new(0.0),
             embedded_stick_to_bottom: true,
             embedded_read_only,
@@ -3219,6 +3296,9 @@ impl EditorView {
             last_scroll_cursor_visual_x: None,
             wrap_boundary_affinity: None,
             line_display_info: Vec::new(),
+            shaped_text_cache: RefCell::new(element::ShapedTextCache::default()),
+            table_layout_cache: RefCell::new(element::TableLayoutCache::default()),
+            last_minimap_snapshot_signature: Cell::new(None),
             visible_line_geometry: Vec::new(),
             visible_geometry_viewport: None,
             painted_ime_caret: None,
@@ -3397,6 +3477,20 @@ impl EditorView {
             last_mouse_down_target: None,
             selection_drag_has_moved: false,
             context_menu: None,
+            context_menu_focus: crate::ui::interaction::FocusScope::new(vec![cx.focus_handle()]),
+            preview_overlay_focus: crate::ui::interaction::FocusScope::new(vec![cx.focus_handle()]),
+            quick_open_previous_focus: None,
+            language_picker_previous_focus: None,
+            context_menu_key_subscription: None,
+            workspace_menu_selected: None,
+            generic_menu: menus::GenericMenuState::default(),
+            format_toolbar_menu_origin: None,
+            workspace_menu_action_selected: None,
+            workspace_menu_scroll: ScrollHandle::new(),
+            resource_menu_selected: None,
+            tab_menu_selected: None,
+            resource_export_selected: None,
+            resource_export_scroll: ScrollHandle::new(),
             suppress_next_editor_mouse_up: false,
             context_submenu: None,
             context_submenu_aim: None,
@@ -3515,6 +3609,12 @@ impl EditorView {
             tab_navigation_index: 0,
             tab_navigation_suspended: false,
             dialog: None,
+            dialog_focus: crate::ui::interaction::FocusScope::new(vec![
+                cx.focus_handle(),
+                cx.focus_handle(),
+                cx.focus_handle(),
+            ]),
+            _dialog_key_interceptor: dialog_key_interceptor,
             notifications: Vec::new(),
             next_notification_id: 0,
             session_restore: Default::default(),
@@ -3783,6 +3883,8 @@ impl EditorView {
 
             // Settings panel state
             settings_scroll_handle: ScrollHandle::new(),
+            settings_header_scroll_handle: ScrollHandle::new(),
+            settings_variables_scroll_handle: ScrollHandle::new(),
             pending_settings_section: Rc::new(Cell::new(None)),
             settings_theme_dark_mode: theme_kind.is_dark(),
             settings_font_picker: None,
@@ -6339,8 +6441,76 @@ impl EditorView {
 
     pub(crate) fn show_dialog(&mut self, dialog: Dialog, cx: &mut Context<Self>) {
         self.close_preview_overlay();
+        if self.context_menu.is_some() {
+            self.close_context_menu_immediately(cx);
+        }
         self.dialog = Some(dialog);
         cx.notify();
+    }
+
+    fn restore_dialog_focus_later(&self, cx: &mut Context<Self>) {
+        let Some(window) = self.presentation_window else {
+            return;
+        };
+        let editor = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            let Some(editor) = editor.upgrade() else {
+                return;
+            };
+            if editor.read(cx).dialog.is_some()
+                || !cx
+                    .windows()
+                    .iter()
+                    .any(|open| open.window_id() == window.window_id())
+            {
+                return;
+            }
+            if let Err(error) = window.update(cx, |_, window, cx| {
+                editor.update(cx, |editor, _| editor.dialog_focus.leave(window));
+            }) {
+                eprintln!("Failed to restore dialog focus: {error:#}");
+            }
+        });
+    }
+
+    pub(super) fn restore_previous_focus_later(
+        &self,
+        previous: Option<gpui::WeakFocusHandle>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(window) = self.presentation_window else {
+            return;
+        };
+        let editor = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            let Some(editor) = editor.upgrade() else {
+                return;
+            };
+            if editor.read(cx).dialog.is_some()
+                || editor.read(cx).context_menu_takes_focus()
+                || !cx
+                    .windows()
+                    .iter()
+                    .any(|open| open.window_id() == window.window_id())
+            {
+                return;
+            }
+            let _ = window.update(cx, |_, window, cx| {
+                if let Some(focus) = previous.as_ref().and_then(gpui::WeakFocusHandle::upgrade) {
+                    window.focus(&focus);
+                } else {
+                    window.focus(&editor.read(cx).focus_handle);
+                }
+            });
+        });
+    }
+
+    fn navigate_dialog_focus(&self, forward: bool, window: &mut gpui::Window) {
+        let Some(dialog) = &self.dialog else {
+            return;
+        };
+        self.dialog_focus
+            .navigate(&dialog.focusable_buttons(), forward, window);
     }
 
     pub(crate) fn toggle_line_diff_hunk(&mut self, hunk_index: usize, cx: &mut Context<Self>) {
@@ -6575,6 +6745,7 @@ impl EditorView {
     pub(crate) fn dismiss_dialog(&mut self, cx: &mut Context<Self>) {
         self.workspace_close = None;
         self.dialog = None;
+        self.restore_dialog_focus_later(cx);
         self.pending_close_tab_ids.clear();
         self.restore_tab_after_close(cx);
         cx.notify();
@@ -6584,6 +6755,7 @@ impl EditorView {
         let Some(dialog) = self.dialog.take() else {
             return;
         };
+        self.restore_dialog_focus_later(cx);
         match dialog.action {
             DialogAction::CloseTabUnsaved { tab_id } => {
                 if self.approve_workspace_tab_close(&tab_id, cx) {
@@ -6646,6 +6818,7 @@ impl EditorView {
         let Some(dialog) = self.dialog.take() else {
             return;
         };
+        self.restore_dialog_focus_later(cx);
         match dialog.action {
             DialogAction::CloseTabUnsaved { ref tab_id }
             | DialogAction::SaveAndCloseTab { ref tab_id } => {
@@ -7635,7 +7808,11 @@ impl EditorView {
             || self.language_picker_visible
     }
 
-    pub(crate) fn render_dialog(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    pub(crate) fn render_dialog(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         use gpui::{CursorStyle, FontWeight, MouseButton, SharedString, div, prelude::*, px};
 
         let ds = &self.styles.dialog;
@@ -7653,6 +7830,13 @@ impl EditorView {
             .as_ref()
             .map(|s| SharedString::from(s.clone()));
         let has_save = save_label.is_some();
+        self.context_menu_focus.leave(window);
+        self.dialog_focus.enter(
+            &dialog.focusable_buttons(),
+            if has_cancel { 0 } else { 1 },
+            window,
+            cx,
+        );
         let save_btn_bg = ds.dialog_btn_primary_bg;
         let save_btn_text = ds.dialog_btn_primary_text_color;
         let secondary_bg = ds.dialog_btn_secondary_bg;
@@ -7729,6 +7913,7 @@ impl EditorView {
                                         Default::default(),
                                         self.ui_scale,
                                     )
+                                    .track_focus(self.dialog_focus.handle(0))
                                     .child(cancel_label)
                                     .on_click(cx.listener(
                                         |this, _, _, cx| {
@@ -7748,6 +7933,7 @@ impl EditorView {
                                     Default::default(),
                                     self.ui_scale,
                                 )
+                                .track_focus(self.dialog_focus.handle(1))
                                 .child(confirm_label)
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
@@ -7767,6 +7953,7 @@ impl EditorView {
                                         Default::default(),
                                         self.ui_scale,
                                     )
+                                    .track_focus(self.dialog_focus.handle(2))
                                     .child(save_label.unwrap_or_default())
                                     .on_click(cx.listener(
                                         |this, _, window, cx| {
@@ -8000,7 +8187,9 @@ impl EditorView {
                 std::mem::replace(&mut self.decorations, canonical)
             }))
         } else {
-            if let Some(canonical) = canonical_source {
+            if file_kind.is_markdown()
+                && let Some(canonical) = canonical_source
+            {
                 // Lazy chunks remain parsed when leaving Source. Restore their
                 // rich metadata too, not just the newly parsed viewport rows.
                 self.decorations = canonical;

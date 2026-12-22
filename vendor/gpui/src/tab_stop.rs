@@ -4,7 +4,9 @@ use ::sum_tree::SumTree;
 use collections::FxHashMap;
 use sum_tree::Bias;
 
-use crate::{FocusHandle, FocusId};
+use crate::{Bounds, FocusHandle, FocusId, Pixels, Point, ScrollHandle};
+
+type RevealGeometry = (Bounds<Pixels>, Vec<(ScrollHandle, Point<Pixels>)>);
 
 /// Represents a collection of focus handles using the tab-index APIs.
 #[derive(Debug)]
@@ -17,7 +19,7 @@ pub(crate) struct TabStopMap {
 
 #[derive(Debug, Clone)]
 pub enum TabStopOperation {
-    Insert(FocusHandle),
+    Insert(FocusHandle, Option<RevealGeometry>),
     Group(TabIndex),
     GroupEnd,
 }
@@ -25,7 +27,7 @@ pub enum TabStopOperation {
 impl TabStopOperation {
     fn focus_handle(&self) -> Option<&FocusHandle> {
         match self {
-            TabStopOperation::Insert(focus_handle) => Some(focus_handle),
+            TabStopOperation::Insert(focus_handle, _) => Some(focus_handle),
             _ => None,
         }
     }
@@ -75,9 +77,33 @@ impl Default for TabStopMap {
 }
 
 impl TabStopMap {
+    #[cfg(test)]
     pub fn insert(&mut self, focus_handle: &FocusHandle) {
+        self.insert_inner(focus_handle, None);
+    }
+
+    pub fn insert_with_geometry(
+        &mut self,
+        focus_handle: &FocusHandle,
+        bounds: Bounds<Pixels>,
+        scrolls: Vec<ScrollHandle>,
+    ) {
+        let geometry = (!scrolls.is_empty()).then(|| {
+            let scrolls = scrolls
+                .into_iter()
+                .map(|scroll| {
+                    let offset = scroll.offset();
+                    (scroll, offset)
+                })
+                .collect();
+            (bounds, scrolls)
+        });
+        self.insert_inner(focus_handle, geometry);
+    }
+
+    fn insert_inner(&mut self, focus_handle: &FocusHandle, geometry: Option<RevealGeometry>) {
         self.insertion_history
-            .push(TabStopOperation::Insert(focus_handle.clone()));
+            .push(TabStopOperation::Insert(focus_handle.clone(), geometry));
         let mut path = self.current_path.clone();
         path.0.push(focus_handle.tab_index);
         let order = TabStopNode {
@@ -185,7 +211,9 @@ impl TabStopMap {
     pub fn replay(&mut self, nodes: &[TabStopOperation]) {
         for node in nodes {
             match node {
-                TabStopOperation::Insert(focus_handle) => self.insert(focus_handle),
+                TabStopOperation::Insert(focus_handle, geometry) => {
+                    self.insert_inner(focus_handle, geometry.clone())
+                }
                 TabStopOperation::Group(tab_index) => self.begin_group(*tab_index),
                 TabStopOperation::GroupEnd => self.end_group(),
             }
@@ -194,6 +222,14 @@ impl TabStopMap {
 
     pub fn paint_index(&self) -> usize {
         self.insertion_history.len()
+    }
+
+    pub fn reveal_info(&self, focused_id: FocusId) -> Option<RevealGeometry> {
+        let order = self.by_id.get(&focused_id)?;
+        match &self.insertion_history[order.node_insertion_index] {
+            TabStopOperation::Insert(_, geometry) => geometry.clone(),
+            _ => None,
+        }
     }
 
     fn focus_handle_for_order(&self, order: &TabStopNode) -> Option<FocusHandle> {

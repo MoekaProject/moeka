@@ -51,6 +51,2250 @@ pub(super) fn sidebar_button_tab_bar_inset(
 mod tests {
     use super::sidebar_button_tab_bar_inset;
 
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn focus_ring_requires_tab_and_tab_bar_and_status_bar_are_focusable(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::*;
+        use gpui::KeyBinding;
+
+        cx.update(|cx| {
+            cx.bind_keys([
+                KeyBinding::new("tab", Tab, Some("MarkdownEditor")),
+                KeyBinding::new("shift-tab", BackTab, Some("MarkdownEditor")),
+            ]);
+        });
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let mut editor = EditorView::new_with_mode(cx, true, false, Some("hello"), false);
+            editor.embedded_editor = false;
+            editor.styles.ui.spec.animations_enabled = false;
+            editor
+        });
+        cx.run_until_parked();
+
+        // Focus ring starts hidden before Tab is pressed.
+        cx.update(|window, _| assert!(!window.focus_visible()));
+
+        // Clicking a status bar button does not turn on the keyboard focus ring.
+        let status_bar_point =
+            cx.update(|window, _| gpui::point(px(200.0), window.bounds().size.height - px(8.0)));
+        cx.simulate_click(status_bar_point, Default::default());
+        cx.run_until_parked();
+        cx.update(|window, _| assert!(!window.focus_visible()));
+
+        // Pressing Tab turns on focus_visible and navigates through tab bar and status bar controls.
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        cx.update(|window, _| assert!(window.focus_visible()));
+
+        // Verify tab bar and status bar interactive controls are rendered and reachable via Tab.
+        let new_tab_bounds = cx.debug_bounds("tab-bar-new-tab-0").unwrap();
+        let indent_bounds = cx.debug_bounds("status-bar-indentation").unwrap();
+        assert!(cx.debug_bounds("status-bar-language").is_some());
+
+        // Clicking a tab bar button keeps focus_visible off, then Tab enables it.
+        cx.simulate_click(new_tab_bounds.center(), Default::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(!window.focus_visible());
+            assert_eq!(editor.read(cx).tabs.len(), 2);
+        });
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        cx.update(|window, _| assert!(window.focus_visible()));
+
+        // Clicking status-bar-indentation focuses it, closing the picker restores its focus,
+        // and pressing Tab moves directly to status-bar-language where Space opens the language picker.
+        cx.simulate_click(indent_bounds.center(), Default::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(editor.read(cx).language_picker_visible);
+            editor.update(cx, |editor, cx| editor.close_language_picker(window, cx));
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        cx.update(|window, _| assert!(window.focus_visible()));
+        cx.simulate_keystrokes("space");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("space").unwrap(),
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert!(editor.read(cx).language_picker_visible);
+            assert_eq!(
+                editor.read(cx).language_picker_mode,
+                language_picker::LanguagePickerMode::Language
+            );
+        });
+
+        // Mouse click hides the keyboard focus ring again.
+        cx.simulate_click(status_bar_point, Default::default());
+        cx.run_until_parked();
+        cx.update(|window, _| assert!(!window.focus_visible()));
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn clicking_outside_editor_and_opening_overlays_blur_editor_and_closing_restores_focus(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::*;
+        use gpui::KeyBinding;
+
+        cx.update(|cx| {
+            cx.bind_keys([
+                KeyBinding::new("backspace", Backspace, Some("MarkdownEditor")),
+                KeyBinding::new("escape", Escape, Some("MarkdownEditor")),
+                KeyBinding::new(
+                    "enter",
+                    crate::text_input::TextInputSubmit,
+                    Some("TextInput"),
+                ),
+            ]);
+        });
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let mut editor = EditorView::new_with_mode(cx, true, false, Some("hello"), false);
+            editor.embedded_editor = false;
+            editor.styles.ui.spec.animations_enabled = false;
+            editor
+        });
+        cx.run_until_parked();
+
+        // Focus editor first.
+        cx.update(|window, cx| window.focus(&editor.read(cx).focus_handle));
+        cx.run_until_parked();
+        cx.update(|window, cx| assert!(editor.read(cx).focus_handle.is_focused(window)));
+
+        // Clicking outside the editor pane (the bottom status bar) blurs the editor
+        // and prevents editor-only actions like Backspace from mutating the buffer.
+        let status_bar_point =
+            cx.update(|window, _| gpui::point(px(200.0), window.bounds().size.height - px(8.0)));
+        cx.simulate_click(status_bar_point, Default::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let editor = editor.read(cx);
+            assert!(!editor.focus_handle.is_focused(window));
+            assert!(editor.window_focus_handle.is_focused(window));
+        });
+        cx.simulate_keystrokes("backspace");
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(editor.read(cx).buffer.text(), "hello"));
+
+        // Clicking back inside editor-pane-content restores editor focus.
+        let content_center = cx.debug_bounds("editor-content-0").unwrap().center();
+        cx.simulate_click(content_center, Default::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| assert!(editor.read(cx).focus_handle.is_focused(window)));
+
+        // Opening a context menu blurs the editor; closing restores editor focus.
+        cx.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.open_format_context_menu(gpui::point(px(100.0), px(100.0)), cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| assert!(!editor.read(cx).focus_handle.is_focused(window)));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| assert!(editor.read(cx).focus_handle.is_focused(window)));
+
+        // Opening a dialog blurs the editor; closing restores editor focus.
+        cx.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.show_dialog(
+                    Dialog {
+                        title: "Confirm".into(),
+                        message: "Message".into(),
+                        save_label: None,
+                        confirm_label: "OK".into(),
+                        cancel_label: "Cancel".into(),
+                        is_danger: false,
+                        action: DialogAction::DismissOnly,
+                    },
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| assert!(!editor.read(cx).focus_handle.is_focused(window)));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| assert!(editor.read(cx).focus_handle.is_focused(window)));
+
+        // Opening Quick Open blurs the editor; Escape restores editor focus.
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| editor.toggle_quick_open(window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| assert!(!editor.read(cx).focus_handle.is_focused(window)));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| assert!(editor.read(cx).focus_handle.is_focused(window)));
+
+        // Opening Language Picker blurs the editor; confirming restores editor focus.
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.open_language_picker(gpui::point(px(100.0), px(100.0)), window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| assert!(!editor.read(cx).focus_handle.is_focused(window)));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|window, cx| assert!(editor.read(cx).focus_handle.is_focused(window)));
+
+        // Opening Remote Input (even without an SSH picker) blurs the editor; cancelling restores editor focus.
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.open_remote_input(
+                    remote::RemoteInputMode::SaveAs("tab-1".into(), false, 0),
+                    String::new(),
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| assert!(!editor.read(cx).focus_handle.is_focused(window)));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| assert!(editor.read(cx).focus_handle.is_focused(window)));
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn format_menu_keyboard_has_priority_and_navigates_submenu(cx: &mut gpui::TestAppContext) {
+        use super::*;
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let mut editor = EditorView::new_with_mode(cx, true, false, Some("text"), false);
+            editor.embedded_editor = false;
+            editor.styles.ui.spec.animations_enabled = false;
+            editor
+        });
+        cx.update(|window, cx| {
+            window.focus(&editor.read(cx).focus_handle);
+            editor.update(cx, |editor, cx| {
+                editor.set_selection_range(0..4);
+                editor.open_format_context_menu(gpui::point(px(100.0), px(100.0)), cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(editor.read(cx).context_menu_focus.focused(window).is_some());
+        });
+        cx.simulate_keystrokes("x");
+        cx.update(|_, cx| assert_eq!(editor.read(cx).buffer.text(), "text"));
+        cx.simulate_keystrokes("end right");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert!(matches!(
+                editor.read(cx).context_submenu,
+                Some(ContextMenuKind::FormatMore)
+            ));
+        });
+        cx.simulate_keystrokes("end enter");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert_eq!(editor.read(cx).buffer.text(), "==text==");
+            assert!(editor.read(cx).context_menu.is_none());
+            assert!(editor.read(cx).focus_handle.is_focused(window));
+        });
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn menu_consumes_outside_shortcuts_and_escape_without_key_bindings(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::*;
+        cx.update(|cx| {
+            cx.bind_keys([gpui::KeyBinding::new(
+                "secondary-f",
+                Find,
+                Some("MarkdownEditor"),
+            )]);
+        });
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let mut editor = EditorView::new_with_mode(cx, true, false, Some("text"), false);
+            editor.embedded_editor = false;
+            editor.styles.ui.spec.animations_enabled = false;
+            editor
+        });
+        cx.update(|window, cx| {
+            window.focus(&editor.read(cx).focus_handle);
+            editor.update(cx, |editor, cx| {
+                editor.open_format_context_menu(gpui::point(px(100.0), px(100.0)), cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("secondary-f");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert!(!editor.read(cx).search_visible);
+            assert!(editor.read(cx).context_menu.is_some());
+        });
+        cx.simulate_keystrokes("end right");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert!(editor.read(cx).context_submenu.is_none());
+            assert!(editor.read(cx).context_menu.is_some());
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(editor.read(cx).context_menu.is_none());
+            assert!(editor.read(cx).focus_handle.is_focused(window));
+        });
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn table_resize_menu_keyboard_moves_dimensions_and_keeps_source_safe(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::*;
+        let text = "| A | B |\n| --- | --- |\n| one | two |\n";
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let mut editor = EditorView::new_with_mode(cx, true, false, Some(text), false);
+            editor.embedded_editor = false;
+            editor.styles.ui.spec.animations_enabled = false;
+            editor
+        });
+        cx.update(|window, cx| {
+            window.focus(&editor.read(cx).focus_handle);
+            editor.update(cx, |editor, cx| {
+                editor.open_context_menu(
+                    ContextMenu {
+                        position: gpui::point(px(100.0), px(100.0)),
+                        kind: ContextMenuKind::TableResize {
+                            table_start_line: 0,
+                        },
+                    },
+                    false,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("home right down");
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(editor.read(cx).table_size_hover, Some((2, 2))));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert!(editor.read(cx).buffer.text().contains("one"));
+            assert!(editor.read(cx).buffer.text().contains("two"));
+            assert!(editor.read(cx).context_menu.is_none());
+            assert_eq!(editor.read(cx).buffer.line_count(), 5);
+        });
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn format_menu_rejects_changed_selection_and_preserves_slash_input(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::*;
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let mut editor = EditorView::new_with_mode(cx, true, false, Some("text"), false);
+            editor.embedded_editor = false;
+            editor.styles.ui.spec.animations_enabled = false;
+            editor
+        });
+        cx.update(|window, cx| {
+            window.focus(&editor.read(cx).focus_handle);
+            editor.update(cx, |editor, cx| {
+                editor.set_selection_range(0..4);
+                editor.open_format_context_menu(gpui::point(px(100.0), px(100.0)), cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("end right end");
+        cx.run_until_parked();
+        cx.update(|_, cx| editor.update(cx, |editor, _| editor.set_selection_range(0..2)));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert_eq!(editor.read(cx).buffer.text(), "text");
+            assert!(editor.read(cx).context_menu.is_none());
+        });
+        cx.update(|window, cx| {
+            window.focus(&editor.read(cx).focus_handle);
+            editor.update(cx, |editor, cx| {
+                editor.buffer.replace(0..4, "/");
+                editor.cursor.move_to(1, &editor.buffer);
+                editor.reparse();
+                editor.open_slash_menu(cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(!editor.read(cx).context_menu_takes_focus());
+            assert!(editor.read(cx).focus_handle.is_focused(window));
+        });
+        cx.simulate_input("hea");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert_eq!(editor.read(cx).buffer.text(), "/hea");
+            assert!(editor.read(cx).slash_menu_start.is_some());
+        });
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn table_menu_keyboard_uses_the_same_alignment_action(cx: &mut gpui::TestAppContext) {
+        use super::*;
+        let text = "| A | B |\n| --- | --- |\n| one | two |\n";
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let mut editor = EditorView::new_with_mode(cx, true, false, Some(text), false);
+            editor.embedded_editor = false;
+            editor.styles.ui.spec.animations_enabled = false;
+            editor
+        });
+        cx.update(|window, cx| {
+            window.focus(&editor.read(cx).focus_handle);
+            editor.update(cx, |editor, cx| {
+                editor.open_context_menu(
+                    ContextMenu {
+                        position: gpui::point(px(100.0), px(100.0)),
+                        kind: ContextMenuKind::Table {
+                            table_start_line: 0,
+                            row: 1,
+                            col: 0,
+                        },
+                    },
+                    false,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("home down down enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let editor = editor.read(cx);
+            let lines: Vec<_> = editor.buffer.text().lines().map(str::to_owned).collect();
+            let table = crate::table_ops::parse_table_block(&lines);
+            assert_eq!(table.aligns[0], crate::markdown::TableAlign::Right);
+            assert!(editor.buffer.text().contains("one"));
+            assert!(editor.buffer.text().contains("two"));
+            assert!(editor.context_menu.is_none());
+        });
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn toolbar_format_menu_takes_focus_and_revalidates_source(cx: &mut gpui::TestAppContext) {
+        use super::*;
+
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let mut editor = EditorView::new_with_mode(cx, true, false, Some("text"), false);
+            editor.embedded_editor = false;
+            editor.styles.ui.spec.animations_enabled = false;
+            editor
+        });
+        cx.update(|window, cx| {
+            window.focus(&editor.read(cx).focus_handle);
+            editor.update(cx, |editor, cx| {
+                editor.line_format_toolbar_line = Some(0);
+                editor.open_context_menu(
+                    ContextMenu {
+                        position: gpui::point(px(100.0), px(100.0)),
+                        kind: ContextMenuKind::FormatMore,
+                    },
+                    false,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(editor.read(cx).context_menu_focus.focused(window).is_some());
+        });
+        cx.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.format_toolbar_menu_origin = Some((
+                    editor.current_pane_id(),
+                    editor.active_tab_id.clone(),
+                    editor.buffer.text().to_owned(),
+                    0,
+                ));
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(editor.read(cx).context_menu_focus.focused(window).is_some());
+        });
+        cx.simulate_keystrokes("end");
+        cx.update(|_, cx| assert_eq!(editor.read(cx).workspace_menu_selected, Some(7)));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let editor = editor.read(cx);
+            assert_eq!(editor.buffer.text(), "==text==");
+            assert!(editor.context_menu.is_none());
+            assert!(editor.focus_handle.is_focused(window));
+        });
+
+        cx.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.line_format_toolbar_line = Some(0);
+                editor.open_context_menu(
+                    ContextMenu {
+                        position: gpui::point(px(100.0), px(100.0)),
+                        kind: ContextMenuKind::FormatMore,
+                    },
+                    false,
+                    cx,
+                );
+                editor.format_toolbar_menu_origin = Some((
+                    editor.current_pane_id(),
+                    editor.active_tab_id.clone(),
+                    editor.buffer.text().to_owned(),
+                    0,
+                ));
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("end");
+        cx.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.buffer.replace(0..8, "changed");
+                cx.notify();
+            });
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(editor.read(cx).buffer.text(), "changed"));
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn dialog_keyboard_focus_is_scoped_and_restored(cx: &mut gpui::TestAppContext) {
+        use super::*;
+        use gpui::KeyBinding;
+
+        cx.update(|cx| {
+            cx.bind_keys([
+                KeyBinding::new("tab", Tab, Some("MarkdownEditor")),
+                KeyBinding::new("x", Tab, Some("MarkdownEditor")),
+                KeyBinding::new("shift-tab", BackTab, Some("MarkdownEditor")),
+                KeyBinding::new("enter", Enter, Some("MarkdownEditor")),
+                KeyBinding::new("escape", Escape, Some("MarkdownEditor")),
+            ]);
+        });
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let mut editor = EditorView::new_with_mode(cx, true, false, Some("text"), false);
+            editor.embedded_editor = false;
+            editor.styles.ui.spec.animations_enabled = false;
+            editor
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.focus(&editor.read(cx).focus_handle);
+            editor.update(cx, |editor, cx| {
+                editor.show_dialog(
+                    Dialog {
+                        title: "Test".into(),
+                        message: "Message".into(),
+                        save_label: Some("Save".into()),
+                        confirm_label: "Discard".into(),
+                        cancel_label: "Cancel".into(),
+                        is_danger: false,
+                        action: DialogAction::DismissOnly,
+                    },
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| assert_eq!(editor.read(cx).dialog_focus.focused(window), Some(0)));
+        cx.simulate_keystrokes("x");
+        cx.run_until_parked();
+        cx.update(|window, cx| assert_eq!(editor.read(cx).dialog_focus.focused(window), Some(0)));
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        cx.update(|window, cx| assert_eq!(editor.read(cx).dialog_focus.focused(window), Some(1)));
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked();
+        cx.update(|window, cx| assert_eq!(editor.read(cx).dialog_focus.focused(window), Some(0)));
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked();
+        cx.update(|window, cx| assert_eq!(editor.read(cx).dialog_focus.focused(window), Some(2)));
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        cx.update(|window, cx| assert_eq!(editor.read(cx).dialog_focus.focused(window), Some(0)));
+        cx.simulate_keystrokes("shift-tab");
+        cx.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.show_dialog(
+                    Dialog {
+                        title: "Next".into(),
+                        message: "Message".into(),
+                        save_label: None,
+                        confirm_label: "OK".into(),
+                        cancel_label: String::new(),
+                        is_danger: false,
+                        action: DialogAction::DismissOnly,
+                    },
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| assert_eq!(editor.read(cx).dialog_focus.focused(window), Some(1)));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let editor = editor.read(cx);
+            assert!(editor.dialog.is_none());
+            assert!(editor.focus_handle.is_focused(window));
+            assert_eq!(editor.buffer.text(), "text");
+        });
+        cx.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.workspace_search_query = "retain".into();
+                editor.show_dialog(
+                    Dialog {
+                        title: "Test".into(),
+                        message: "Message".into(),
+                        save_label: None,
+                        confirm_label: "OK".into(),
+                        cancel_label: String::new(),
+                        is_danger: false,
+                        action: DialogAction::DismissOnly,
+                    },
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| assert_eq!(editor.read(cx).dialog_focus.focused(window), Some(1)));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let editor = editor.read(cx);
+            assert!(editor.dialog.is_none());
+            assert_eq!(editor.workspace_search_query, "retain");
+            assert!(editor.focus_handle.is_focused(window));
+        });
+        cx.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.show_dialog(
+                    Dialog {
+                        title: "Test".into(),
+                        message: "Message".into(),
+                        save_label: None,
+                        confirm_label: "OK".into(),
+                        cancel_label: "Cancel".into(),
+                        is_danger: false,
+                        action: DialogAction::DismissOnly,
+                    },
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("space");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("space").unwrap(),
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(editor.read(cx).dialog.is_none());
+            assert!(editor.read(cx).focus_handle.is_focused(window));
+        });
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn escape_closes_context_submenu_before_menu_and_search(cx: &mut gpui::TestAppContext) {
+        use super::*;
+        use gpui::KeyBinding;
+
+        cx.update(|cx| {
+            cx.bind_keys([KeyBinding::new("escape", Escape, Some("MarkdownEditor"))]);
+        });
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let mut editor = EditorView::new_with_mode(cx, true, false, Some("text"), false);
+            editor.embedded_editor = false;
+            editor.styles.ui.spec.animations_enabled = false;
+            editor
+        });
+        cx.update(|window, cx| {
+            window.focus(&editor.read(cx).focus_handle);
+            editor.update(cx, |editor, cx| {
+                editor.search_visible = true;
+                editor.search_query = "retain".into();
+                editor.workspace_search_query = "workspace".into();
+                let tab_id = editor.tabs[0].id.clone();
+                editor.open_context_menu(
+                    ContextMenu {
+                        position: gpui::point(px(100.0), px(100.0)),
+                        kind: ContextMenuKind::Tab {
+                            tab_id: tab_id.clone(),
+                        },
+                    },
+                    false,
+                    cx,
+                );
+                editor.context_submenu = Some(ContextMenuKind::Export {
+                    source: ExportMenuSource::Tab(tab_id),
+                });
+            });
+        });
+        cx.run_until_parked();
+
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let editor = editor.read(cx);
+            assert!(editor.context_submenu.is_none());
+            assert!(editor.context_menu.is_some());
+            assert!(editor.search_visible);
+            assert_eq!(editor.search_query, "retain");
+            assert_eq!(editor.workspace_search_query, "workspace");
+        });
+
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let editor = editor.read(cx);
+            assert!(editor.context_menu.is_none());
+            assert!(editor.search_visible);
+            assert_eq!(editor.search_query, "retain");
+            assert_eq!(editor.workspace_search_query, "workspace");
+        });
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn workspace_menu_keyboard_navigation_uses_the_menu_action(cx: &mut gpui::TestAppContext) {
+        use super::*;
+
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let mut editor = EditorView::new_with_mode(cx, true, false, Some("text"), false);
+            editor.embedded_editor = false;
+            editor.styles.ui.spec.animations_enabled = false;
+            editor
+        });
+        cx.update(|window, cx| {
+            window.focus(&editor.read(cx).focus_handle);
+            editor.update(cx, |editor, cx| {
+                editor.open_context_menu(
+                    ContextMenu {
+                        position: gpui::point(px(100.0), px(100.0)),
+                        kind: ContextMenuKind::SidebarSettings,
+                    },
+                    false,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+
+        cx.simulate_keystrokes("down down");
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(editor.read(cx).workspace_menu_selected, Some(1)));
+        cx.simulate_keystrokes("x");
+        cx.update(|_, cx| assert_eq!(editor.read(cx).buffer.text(), "text"));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let editor = editor.read(cx);
+            assert!(editor.context_menu.is_none());
+            assert_eq!(editor.active_tab_id.as_deref(), Some(WELCOME_TAB_ID));
+            assert!(editor.focus_handle.is_focused(window));
+        });
+
+        cx.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.open_context_menu(
+                    ContextMenu {
+                        position: gpui::point(px(100.0), px(100.0)),
+                        kind: ContextMenuKind::SidebarSettings,
+                    },
+                    false,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("up");
+        cx.update(|_, cx| {
+            let editor = editor.read(cx);
+            let last = if crate::platform::capabilities::CHILD_PROCESSES {
+                3
+            } else {
+                2
+            };
+            assert_eq!(editor.workspace_menu_selected, Some(last));
+        });
+        cx.simulate_keystrokes("home");
+        cx.update(|_, cx| assert_eq!(editor.read(cx).workspace_menu_selected, Some(0)));
+        cx.simulate_keystrokes("space");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let editor = editor.read(cx);
+            assert!(editor.context_menu.is_none());
+            assert_eq!(
+                editor.tabs[editor.active_tab_index().unwrap()].kind,
+                TabKind::Settings
+            );
+        });
+
+        cx.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.open_context_menu(
+                    ContextMenu {
+                        position: gpui::point(px(100.0), px(100.0)),
+                        kind: ContextMenuKind::AddWorkspace,
+                    },
+                    false,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(editor.read(cx).context_menu.is_none()));
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn menu_focus_is_restored_and_dialog_takes_priority(cx: &mut gpui::TestAppContext) {
+        use super::*;
+        use gpui::KeyBinding;
+
+        cx.update(|cx| {
+            cx.bind_keys([KeyBinding::new("escape", Escape, Some("MarkdownEditor"))]);
+        });
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let mut editor = EditorView::new_with_mode(cx, true, false, Some("text"), false);
+            editor.embedded_editor = false;
+            editor.styles.ui.spec.animations_enabled = false;
+            editor
+        });
+        cx.update(|window, cx| {
+            window.focus(&editor.read(cx).focus_handle);
+            editor.update(cx, |editor, cx| {
+                editor.open_context_menu(
+                    ContextMenu {
+                        position: gpui::point(px(100.0), px(100.0)),
+                        kind: ContextMenuKind::SidebarSettings,
+                    },
+                    false,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert_eq!(editor.read(cx).context_menu_focus.focused(window), Some(0));
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(editor.read(cx).focus_handle.is_focused(window));
+            editor.update(cx, |editor, cx| {
+                editor.open_context_menu(
+                    ContextMenu {
+                        position: gpui::point(px(100.0), px(100.0)),
+                        kind: ContextMenuKind::SidebarSettings,
+                    },
+                    false,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.show_dialog(
+                    Dialog {
+                        title: "Test".into(),
+                        message: "Message".into(),
+                        save_label: None,
+                        confirm_label: "Confirm".into(),
+                        cancel_label: "Cancel".into(),
+                        is_danger: false,
+                        action: DialogAction::DismissOnly,
+                    },
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let editor = editor.read(cx);
+            assert!(editor.context_menu.is_none());
+            assert_eq!(editor.dialog_focus.focused(window), Some(0));
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(editor.read(cx).focus_handle.is_focused(window));
+        });
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn sidebar_create_menu_keyboard_uses_the_selected_action(cx: &mut gpui::TestAppContext) {
+        use super::*;
+
+        let directory = tempfile::tempdir().unwrap();
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let mut editor = EditorView::new_with_mode(cx, true, false, Some("text"), false);
+            editor.embedded_editor = false;
+            editor.styles.ui.spec.animations_enabled = false;
+            editor.sidebar_root = directory.path().to_path_buf();
+            editor
+        });
+        cx.update(|window, cx| {
+            window.focus(&editor.read(cx).focus_handle);
+            editor.update(cx, |editor, cx| {
+                editor.open_context_menu(
+                    ContextMenu {
+                        position: gpui::point(px(100.0), px(100.0)),
+                        kind: ContextMenuKind::SidebarCreate,
+                    },
+                    false,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("end enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let editor = editor.read(cx);
+            assert!(editor.context_menu.is_none());
+            assert!(matches!(
+                &editor.sidebar_edit,
+                Some(SidebarEditMode::CreateDir { parent, .. }) if parent == directory.path()
+            ));
+        });
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn sidebar_sort_menu_keyboard_skips_separator_and_applies_choice(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::*;
+
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let mut editor = EditorView::new_with_mode(cx, true, false, Some("text"), false);
+            editor.embedded_editor = false;
+            editor.styles.ui.spec.animations_enabled = false;
+            editor.file_list_display_mode = FileListDisplayMode::Title;
+            editor
+        });
+        cx.update(|window, cx| {
+            window.focus(&editor.read(cx).focus_handle);
+            editor.update(cx, |editor, cx| {
+                editor.open_context_menu(
+                    ContextMenu {
+                        position: gpui::point(px(100.0), px(100.0)),
+                        kind: ContextMenuKind::SidebarSort { file_list: true },
+                    },
+                    false,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("end enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let editor = editor.read(cx);
+            assert!(editor.context_menu.is_none());
+            assert!(matches!(
+                editor.file_list_display_mode,
+                FileListDisplayMode::FileName
+            ));
+            assert_eq!(editor.buffer.text(), "text");
+        });
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn sidebar_starred_section_toggles_with_keyboard(cx: &mut gpui::TestAppContext) {
+        use super::*;
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().to_path_buf();
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let mut editor = EditorView::new_with_mode(cx, true, false, Some("text"), false);
+            editor.embedded_editor = false;
+            editor.sidebar_visible = true;
+            editor.workspaces = vec![root.clone()];
+            editor.sidebar_root = root;
+            editor.set_sidebar_width_immediately(320.0);
+            editor.styles.ui.spec.animations_enabled = false;
+            editor
+        });
+        cx.run_until_parked();
+        let bounds = cx
+            .debug_bounds("sidebar-starred-toggle")
+            .expect("starred section toggle");
+        let original = cx.update(|_, cx| editor.read(cx).sidebar_starred_collapsed);
+        cx.simulate_click(bounds.center(), Default::default());
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_ne!(editor.read(cx).sidebar_starred_collapsed, original));
+        cx.simulate_keystrokes("space");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("space").unwrap(),
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(editor.read(cx).sidebar_starred_collapsed, original));
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn remote_create_menu_keyboard_rejects_stale_connection(cx: &mut gpui::TestAppContext) {
+        use super::*;
+        use moeka_fs::path::{FilesystemId, NativePath, ResourcePath};
+
+        let parent = ResourcePath {
+            filesystem: FilesystemId::Ssh([7; 32]),
+            path: NativePath::unix_absolute("/workspace").unwrap(),
+        };
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let mut editor = EditorView::new_with_mode(cx, true, false, Some("text"), false);
+            editor.embedded_editor = false;
+            editor.styles.ui.spec.animations_enabled = false;
+            editor
+        });
+        cx.update(|window, cx| {
+            window.focus(&editor.read(cx).focus_handle);
+            editor.update(cx, |editor, cx| {
+                editor.open_context_menu(
+                    ContextMenu {
+                        position: gpui::point(px(100.0), px(100.0)),
+                        kind: ContextMenuKind::RemoteCreate {
+                            parent,
+                            generation: editor.remote_generation,
+                        },
+                    },
+                    false,
+                    cx,
+                );
+                editor.remote_generation += 1;
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let editor = editor.read(cx);
+            assert!(editor.context_menu.is_none());
+            assert!(editor.remote_sidebar_edit.is_none());
+            assert_eq!(editor.buffer.text(), "text");
+        });
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn terminal_create_menu_keyboard_reports_disconnected_remote(cx: &mut gpui::TestAppContext) {
+        use super::*;
+
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let mut editor = EditorView::new_with_mode(cx, true, false, Some("text"), false);
+            editor.embedded_editor = false;
+            editor.styles.ui.spec.animations_enabled = false;
+            editor.remote_workspace_active = true;
+            editor
+        });
+        cx.update(|window, cx| {
+            window.focus(&editor.read(cx).focus_handle);
+            editor.update(cx, |editor, cx| {
+                editor.open_context_menu(
+                    ContextMenu {
+                        position: gpui::point(px(100.0), px(100.0)),
+                        kind: ContextMenuKind::TerminalTabCreate,
+                    },
+                    false,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let editor = editor.read(cx);
+            assert!(editor.context_menu.is_none());
+            assert!(editor.notifications.iter().any(|notification| {
+                notification.message
+                    == crate::i18n::remote_text(editor.ui_language, "not_connected")
+            }));
+        });
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn terminal_menu_keyboard_splits_tab_and_restores_focus(cx: &mut gpui::TestAppContext) {
+        use super::*;
+
+        cx.update(|cx| {
+            cx.bind_keys([gpui::KeyBinding::new(
+                "escape",
+                Escape,
+                Some("MarkdownEditor"),
+            )]);
+        });
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let mut editor = EditorView::new_with_mode(cx, true, false, Some("text"), false);
+            editor.embedded_editor = false;
+            editor.styles.ui.spec.animations_enabled = false;
+            editor
+        });
+        let (tab_id, source_pane) = cx.update(|window, cx| {
+            window.focus(&editor.read(cx).focus_handle);
+            editor.update(cx, |editor, cx| {
+                let tab_id = editor
+                    .create_terminal_tab(ChatAgentCli::Terminal, cx)
+                    .unwrap();
+                let source = editor.pane_id_for_tab(&tab_id).unwrap();
+                editor.open_context_menu(
+                    ContextMenu {
+                        position: gpui::point(px(100.0), px(100.0)),
+                        kind: ContextMenuKind::Terminal {
+                            tab_id: tab_id.clone(),
+                        },
+                    },
+                    false,
+                    cx,
+                );
+                (tab_id, source)
+            })
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down down down down down");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let editor = editor.read(cx);
+            assert_eq!(editor.workspace_menu_selected, Some(4));
+            assert_eq!(
+                editor.context_menu_pane_target,
+                Some((source_pane, Some(SplitDirection::Left)))
+            );
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let editor = editor.read(cx);
+            assert!(editor.context_menu.is_none());
+            assert_ne!(editor.pane_id_for_tab(&tab_id), Some(source_pane));
+        });
+
+        cx.update(|window, cx| {
+            window.focus(&editor.read(cx).focus_handle);
+            editor.update(cx, |editor, cx| {
+                editor.open_context_menu(
+                    ContextMenu {
+                        position: gpui::point(px(100.0), px(100.0)),
+                        kind: ContextMenuKind::Terminal {
+                            tab_id: tab_id.clone(),
+                        },
+                    },
+                    false,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("end");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let editor = editor.read(cx);
+            assert_eq!(editor.context_menu_pane_target, Some((source_pane, None)));
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let editor = editor.read(cx);
+            assert!(editor.context_menu.is_none());
+            assert_eq!(editor.pane_id_for_tab(&tab_id), Some(source_pane));
+        });
+
+        cx.update(|window, cx| {
+            window.focus(&editor.read(cx).focus_handle);
+            editor.update(cx, |editor, cx| {
+                editor.open_context_menu(
+                    ContextMenu {
+                        position: gpui::point(px(100.0), px(100.0)),
+                        kind: ContextMenuKind::Terminal { tab_id },
+                    },
+                    false,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let editor = editor.read(cx);
+            assert!(editor.context_menu.is_none());
+            assert!(editor.focus_handle.is_focused(window));
+        });
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn terminal_menu_rejects_split_when_source_pane_changes(cx: &mut gpui::TestAppContext) {
+        use super::*;
+
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let mut editor = EditorView::new_with_mode(cx, true, false, Some("text"), false);
+            editor.embedded_editor = false;
+            editor.styles.ui.spec.animations_enabled = false;
+            editor
+        });
+        let (tab_id, original_pane) = cx.update(|window, cx| {
+            window.focus(&editor.read(cx).focus_handle);
+            editor.update(cx, |editor, cx| {
+                let tab_id = editor
+                    .create_terminal_tab(ChatAgentCli::Terminal, cx)
+                    .unwrap();
+                let original = editor.pane_id_for_tab(&tab_id).unwrap();
+                editor.split_pane_with_tab(original, SplitDirection::Right, &tab_id, cx);
+                editor.open_context_menu(
+                    ContextMenu {
+                        position: gpui::point(px(100.0), px(100.0)),
+                        kind: ContextMenuKind::Terminal {
+                            tab_id: tab_id.clone(),
+                        },
+                    },
+                    false,
+                    cx,
+                );
+                (tab_id, original)
+            })
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("home down down down down");
+        cx.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.move_tab_to_pane(&tab_id, original_pane, None, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.update(|_, cx| {
+            let editor = editor.read(cx);
+            assert_eq!(editor.pane_id_for_tab(&tab_id), Some(original_pane));
+            assert_eq!(editor.pane_layout.leaf_ids().len(), 1);
+            assert!(!editor.notifications.is_empty());
+        });
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn tab_menu_keyboard_pins_and_navigates_export(cx: &mut gpui::TestAppContext) {
+        use super::*;
+
+        cx.update(|cx| {
+            cx.bind_keys([gpui::KeyBinding::new(
+                "escape",
+                Escape,
+                Some("MarkdownEditor"),
+            )]);
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("document.md");
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let mut editor = EditorView::new_with_mode(cx, true, false, Some("text"), false);
+            editor.embedded_editor = false;
+            editor.ui_language = UiLanguage::English;
+            editor.styles.ui.spec.animations_enabled = false;
+            editor
+        });
+        let tab_id = cx.update(|window, cx| {
+            window.focus(&editor.read(cx).focus_handle);
+            editor.update(cx, |editor, cx| {
+                editor.create_remote_scratch_tab(cx);
+                let id = editor.active_tab_id.clone().unwrap();
+                let tab = editor.tabs.iter_mut().find(|tab| tab.id == id).unwrap();
+                tab.path = Some(path.clone());
+                tab.file_kind = Some(FileKind::Markdown);
+                editor.open_context_menu(
+                    ContextMenu {
+                        position: gpui::point(px(10.0), px(10.0)),
+                        kind: ContextMenuKind::Tab { tab_id: id.clone() },
+                    },
+                    false,
+                    cx,
+                );
+                id
+            })
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("home down down down down down");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert!(matches!(
+                editor.read(cx).tab_menu_selected,
+                Some(menus::TabMenuAction::Pin(false))
+            ));
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let editor = editor.read(cx);
+            assert!(editor.context_menu.is_none());
+            assert!(
+                editor
+                    .all_tabs()
+                    .find(|tab| tab.id == tab_id)
+                    .unwrap()
+                    .is_pinned
+            );
+        });
+
+        cx.simulate_resize(gpui::size(px(500.0), px(140.0)));
+        cx.update(|window, cx| {
+            window.focus(&editor.read(cx).focus_handle);
+            editor.update(cx, |editor, cx| {
+                editor.open_context_menu(
+                    ContextMenu {
+                        position: gpui::point(px(10.0), px(10.0)),
+                        kind: ContextMenuKind::Tab {
+                            tab_id: tab_id.clone(),
+                        },
+                    },
+                    false,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("end up up up up right end");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let editor = editor.read(cx);
+            assert!(matches!(
+                editor.tab_menu_selected,
+                Some(menus::TabMenuAction::Export(..))
+            ));
+            assert_eq!(editor.resource_export_selected, Some(7));
+            assert!(editor.resource_export_scroll.offset().y < px(0.0));
+        });
+        cx.simulate_keystrokes("left right escape escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let editor = editor.read(cx);
+            assert!(editor.context_menu.is_none());
+            assert!(editor.focus_handle.is_focused(window));
+        });
+        cx.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.open_context_menu(
+                    ContextMenu {
+                        position: gpui::point(px(10.0), px(10.0)),
+                        kind: ContextMenuKind::Tab {
+                            tab_id: tab_id.clone(),
+                        },
+                    },
+                    false,
+                    cx,
+                );
+            })
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("home down down down down down");
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds("menu-item-Unpin").expect("unpin menu item");
+        cx.simulate_click(bounds.center(), Default::default());
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let editor = editor.read(cx);
+            assert!(editor.context_menu.is_none());
+            assert!(
+                !editor
+                    .all_tabs()
+                    .find(|tab| tab.id == tab_id)
+                    .unwrap()
+                    .is_pinned
+            );
+        });
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn tab_menu_skips_disabled_chat_and_rejects_stale_action(cx: &mut gpui::TestAppContext) {
+        use super::*;
+
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let mut editor = EditorView::new_with_mode(cx, true, false, Some("text"), false);
+            editor.embedded_editor = false;
+            editor.styles.ui.spec.animations_enabled = false;
+            editor
+        });
+        cx.update(|window, cx| {
+            window.focus(&editor.read(cx).focus_handle);
+            editor.update(cx, |editor, cx| {
+                editor.create_remote_scratch_tab(cx);
+                let tab_id = editor.active_tab_id.clone().unwrap();
+                editor
+                    .tabs
+                    .iter_mut()
+                    .find(|tab| tab.id == tab_id)
+                    .unwrap()
+                    .file_kind = Some(FileKind::Markdown);
+                editor.open_context_menu(
+                    ContextMenu {
+                        position: gpui::point(px(100.0), px(100.0)),
+                        kind: ContextMenuKind::Tab { tab_id },
+                    },
+                    false,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("end");
+        cx.update(|_, cx| {
+            assert!(matches!(
+                editor.read(cx).tab_menu_selected,
+                Some(menus::TabMenuAction::Export(..))
+            ));
+        });
+        cx.simulate_keystrokes("right");
+        cx.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.remote_generation += 1;
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                assert!(editor.context_menu.is_some());
+                assert!(!editor.notifications.is_empty());
+                editor.remote_generation -= 1;
+                editor.notifications.clear();
+                cx.notify();
+            });
+        });
+        cx.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                let id = editor.active_tab_id.clone().unwrap();
+                editor
+                    .tabs
+                    .iter_mut()
+                    .find(|tab| tab.id == id)
+                    .unwrap()
+                    .file_kind = Some(FileKind::Image);
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                assert!(editor.context_menu.is_some());
+                assert!(!editor.notifications.is_empty());
+                let id = editor.active_tab_id.clone().unwrap();
+                editor
+                    .tabs
+                    .iter_mut()
+                    .find(|tab| tab.id == id)
+                    .unwrap()
+                    .file_kind = Some(FileKind::Markdown);
+                editor.notifications.clear();
+                cx.notify();
+            });
+        });
+        cx.simulate_keystrokes("left");
+        cx.simulate_keystrokes("home down down down down down");
+        cx.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                let id = editor.active_tab_id.clone().unwrap();
+                editor
+                    .tabs
+                    .iter_mut()
+                    .find(|tab| tab.id == id)
+                    .unwrap()
+                    .is_pinned = true;
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.update(|_, cx| {
+            let editor = editor.read(cx);
+            assert!(editor.context_menu.is_some());
+            assert!(
+                editor
+                    .all_tabs()
+                    .find(|tab| Some(&tab.id) == editor.active_tab_id.as_ref())
+                    .unwrap()
+                    .is_pinned
+            );
+            assert!(!editor.notifications.is_empty());
+        });
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn tab_menu_keyboard_close_activates_dirty_tab_before_dialog(cx: &mut gpui::TestAppContext) {
+        use super::*;
+
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let mut editor = EditorView::new_with_mode(cx, true, false, Some("text"), false);
+            editor.embedded_editor = false;
+            editor.styles.ui.spec.animations_enabled = false;
+            editor
+        });
+        let target = cx.update(|window, cx| {
+            window.focus(&editor.read(cx).focus_handle);
+            editor.update(cx, |editor, cx| {
+                editor.create_remote_scratch_tab(cx);
+                let target = editor.active_tab_id.clone().unwrap();
+                editor.create_remote_scratch_tab(cx);
+                editor
+                    .tabs
+                    .iter_mut()
+                    .find(|tab| tab.id == target)
+                    .unwrap()
+                    .is_dirty = true;
+                editor.open_context_menu(
+                    ContextMenu {
+                        position: gpui::point(px(100.0), px(100.0)),
+                        kind: ContextMenuKind::Tab {
+                            tab_id: target.clone(),
+                        },
+                    },
+                    false,
+                    cx,
+                );
+                target
+            })
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("home enter");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let editor = editor.read(cx);
+            assert_eq!(editor.active_tab_id.as_deref(), Some(target.as_str()));
+            assert!(matches!(
+                editor.dialog.as_ref().map(|dialog| &dialog.action),
+                Some(DialogAction::CloseTabUnsaved { tab_id }) if tab_id == &target
+            ));
+            assert!(editor.dialog_focus.focused(window).is_some());
+        });
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn starred_menu_keyboard_copies_path_and_rejects_selection_changes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::*;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("first.md");
+        let other = directory.path().join("other.md");
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let mut editor = EditorView::new_with_mode(cx, true, false, Some("text"), false);
+            editor.embedded_editor = false;
+            editor.styles.ui.spec.animations_enabled = false;
+            editor.workspaces.push(directory.path().to_path_buf());
+            editor.sidebar_root = directory.path().to_path_buf();
+            editor
+        });
+        cx.update(|window, cx| {
+            window.focus(&editor.read(cx).focus_handle);
+            editor.update(cx, |editor, cx| {
+                editor.selected_sidebar_paths.insert(path.clone());
+                editor.open_context_menu(
+                    ContextMenu {
+                        position: gpui::point(px(100.0), px(100.0)),
+                        kind: ContextMenuKind::SidebarStarred { path: path.clone() },
+                    },
+                    false,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("home right end left end up up enter");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()),
+            Some(path.display().to_string())
+        );
+        cx.update(|window, cx| {
+            window.focus(&editor.read(cx).focus_handle);
+            editor.update(cx, |editor, cx| {
+                editor.open_context_menu(
+                    ContextMenu {
+                        position: gpui::point(px(100.0), px(100.0)),
+                        kind: ContextMenuKind::SidebarStarred { path: path.clone() },
+                    },
+                    false,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("end up up");
+        cx.update(|_, cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string("unchanged".into()));
+            editor.update(cx, |editor, cx| {
+                editor.selected_sidebar_paths.insert(other.clone());
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.update(|_, cx| {
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().as_deref(),
+                Some("unchanged")
+            );
+            assert!(!editor.read(cx).notifications.is_empty());
+        });
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn starred_export_mouse_rejects_changed_selection(cx: &mut gpui::TestAppContext) {
+        use super::*;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("first.md");
+        let other = directory.path().join("other.md");
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let mut editor = EditorView::new_with_mode(cx, true, false, Some("text"), false);
+            editor.embedded_editor = false;
+            editor.ui_language = UiLanguage::English;
+            editor.styles.ui.spec.animations_enabled = false;
+            editor
+        });
+        cx.update(|window, cx| {
+            window.focus(&editor.read(cx).focus_handle);
+            editor.update(cx, |editor, cx| {
+                editor.selected_sidebar_paths.insert(path.clone());
+                editor.open_context_menu(
+                    ContextMenu {
+                        position: gpui::point(px(100.0), px(100.0)),
+                        kind: ContextMenuKind::SidebarStarred { path: path.clone() },
+                    },
+                    false,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("home right");
+        cx.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.selected_sidebar_paths.insert(other.clone());
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        let option = cx
+            .debug_bounds("menu-item-Markdown")
+            .expect("export option");
+        cx.simulate_click(option.center(), Default::default());
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(!editor.read(cx).notifications.is_empty()));
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn image_menu_keyboard_rejects_a_changed_image(cx: &mut gpui::TestAppContext) {
+        use super::*;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("first.png");
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let mut editor = EditorView::new_with_mode(cx, true, false, Some("text"), false);
+            editor.embedded_editor = false;
+            editor.styles.ui.spec.animations_enabled = false;
+            editor
+        });
+        cx.update(|window, cx| {
+            window.focus(&editor.read(cx).focus_handle);
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string("unchanged".into()));
+            editor.update(cx, |editor, cx| {
+                editor.create_remote_scratch_tab(cx);
+                let id = editor.active_tab_id.clone().unwrap();
+                editor
+                    .tabs
+                    .iter_mut()
+                    .find(|tab| tab.id == id)
+                    .unwrap()
+                    .file_kind = Some(FileKind::Image);
+                editor.active_file_kind_cache = Some(FileKind::Image);
+                editor.current_file_path = Some(path.clone());
+                editor.open_context_menu(
+                    ContextMenu {
+                        position: gpui::point(px(100.0), px(100.0)),
+                        kind: ContextMenuKind::Image {
+                            pane_id: editor.current_pane_id(),
+                            tab_id: editor.active_tab_id.clone(),
+                            path: editor.current_file_path.clone(),
+                            generation: editor.remote_generation,
+                        },
+                    },
+                    false,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("home");
+        cx.update(|_, cx| {
+            assert_eq!(editor.read(cx).workspace_menu_selected, Some(0));
+            editor.update(cx, |editor, cx| {
+                editor.current_file_path = Some(directory.path().join("other.png"));
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.update(|_, cx| {
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().as_deref(),
+                Some("unchanged")
+            );
+            assert!(!editor.read(cx).notifications.is_empty());
+        });
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    async fn image_menu_keyboard_copies_image(cx: &mut gpui::TestAppContext) {
+        use super::*;
+
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("image.png");
+        image::RgbaImage::new(1, 1).save(&path).unwrap();
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let mut editor = EditorView::new_with_mode(cx, true, false, Some("text"), false);
+            editor.embedded_editor = false;
+            editor.styles.ui.spec.animations_enabled = false;
+            editor
+        });
+        cx.update(|window, cx| {
+            window.focus(&editor.read(cx).focus_handle);
+            editor.update(cx, |editor, cx| {
+                editor.create_remote_scratch_tab(cx);
+                let id = editor.active_tab_id.clone().unwrap();
+                let tab = editor.tabs.iter_mut().find(|tab| tab.id == id).unwrap();
+                tab.is_remote = false;
+                tab.file_kind = Some(FileKind::Image);
+                editor.active_file_kind_cache = Some(FileKind::Image);
+                editor.current_file_path = Some(path.clone());
+                editor.open_context_menu(
+                    ContextMenu {
+                        position: gpui::point(px(100.0), px(100.0)),
+                        kind: ContextMenuKind::Image {
+                            pane_id: editor.current_pane_id(),
+                            tab_id: editor.active_tab_id.clone(),
+                            path: editor.current_file_path.clone(),
+                            generation: editor.remote_generation,
+                        },
+                    },
+                    false,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("home enter");
+        cx.condition(&editor, |_, cx| {
+            cx.read_from_clipboard()
+                .is_some_and(|item| matches!(item.entries(), [gpui::ClipboardEntry::Image(_)]))
+        })
+        .await;
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn workspace_menu_keeps_keyboard_selection_visible(cx: &mut gpui::TestAppContext) {
+        use super::*;
+
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let mut editor = EditorView::new_with_mode(cx, true, false, Some("text"), false);
+            editor.embedded_editor = false;
+            editor.ui_language = UiLanguage::English;
+            editor.styles.ui.spec.animations_enabled = false;
+            editor.styles.context_menu.menu_specular_highlight = gpui::white();
+            editor
+        });
+        cx.simulate_resize(gpui::size(px(500.0), px(120.0)));
+        for corners in [crate::style::UiCorners::Half, crate::style::UiCorners::Full] {
+            cx.update(|window, cx| {
+                window.focus(&editor.read(cx).focus_handle);
+                editor.update(cx, |editor, cx| {
+                    editor.styles.ui.base_spec.appearance.corners = corners;
+                    editor.open_context_menu(
+                        ContextMenu {
+                            position: gpui::point(px(10.0), px(10.0)),
+                            kind: ContextMenuKind::SidebarSettings,
+                        },
+                        false,
+                        cx,
+                    );
+                });
+            });
+            cx.run_until_parked();
+            cx.simulate_keystrokes("end");
+            cx.run_until_parked();
+            let selected_row = if crate::platform::capabilities::CHILD_PROCESSES {
+                "menu-item-Add SSH Remote Folder..."
+            } else {
+                "menu-item-Add Local Folder..."
+            };
+            let item = cx.debug_bounds(selected_row).expect("selected menu row");
+            cx.update(|_, cx| {
+                let editor = editor.read(cx);
+                let scroll = &editor.workspace_menu_scroll;
+                let viewport = scroll.bounds();
+                let offset = scroll.offset().y;
+                assert!(offset < px(0.0), "menu did not scroll");
+                assert!(item.top() >= viewport.top() - px(1.0));
+                assert!(item.bottom() <= viewport.bottom() + px(1.0));
+            });
+            cx.update(|_, cx| {
+                editor.update(cx, |editor, cx| {
+                    editor.open_context_menu(
+                        ContextMenu {
+                            position: gpui::point(px(10.0), px(10.0)),
+                            kind: ContextMenuKind::SidebarSort { file_list: true },
+                        },
+                        false,
+                        cx,
+                    );
+                });
+            });
+            cx.run_until_parked();
+            cx.simulate_keystrokes("end");
+            cx.run_until_parked();
+            let item = cx
+                .debug_bounds("menu-item-Show File Name")
+                .expect("selected menu row after separator");
+            cx.update(|_, cx| {
+                let viewport = editor.read(cx).workspace_menu_scroll.bounds();
+                assert!(item.top() >= viewport.top() - px(1.0));
+                assert!(item.bottom() <= viewport.bottom() + px(1.0));
+            });
+        }
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn resource_menu_keyboard_copies_path_and_rejects_changed_selection(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::*;
+        use moeka_fs::path::ResourcePath;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("first.md");
+        let other = directory.path().join("second.md");
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let mut editor = EditorView::new_with_mode(cx, true, false, Some("text"), false);
+            editor.embedded_editor = false;
+            editor.styles.ui.spec.animations_enabled = false;
+            editor
+        });
+        cx.update(|window, cx| {
+            window.focus(&editor.read(cx).focus_handle);
+            editor.update(cx, |editor, cx| {
+                editor.open_context_menu(
+                    ContextMenu {
+                        position: gpui::point(px(100.0), px(100.0)),
+                        kind: ContextMenuKind::FileTreeResource {
+                            resource: ResourcePath::local(&path),
+                            is_dir: false,
+                            is_root: false,
+                            generation: editor.remote_generation,
+                        },
+                    },
+                    false,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("end up up up up enter");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().unwrap(),
+                path.display().to_string()
+            );
+            assert!(editor.read(cx).context_menu.is_none());
+            assert!(editor.read(cx).focus_handle.is_focused(window));
+            editor.update(cx, |editor, cx| {
+                editor.selected_sidebar_paths.insert(path.clone());
+                editor.open_context_menu(
+                    ContextMenu {
+                        position: gpui::point(px(100.0), px(100.0)),
+                        kind: ContextMenuKind::FileTreeResource {
+                            resource: ResourcePath::local(&path),
+                            is_dir: false,
+                            is_root: false,
+                            generation: editor.remote_generation,
+                        },
+                    },
+                    false,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("end up up up up");
+        cx.update(|_, cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string("unchanged".into()));
+            editor.update(cx, |editor, cx| {
+                editor.selected_sidebar_paths.insert(other.clone());
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().unwrap(),
+                "unchanged"
+            );
+            assert!(!editor.read(cx).notifications.is_empty());
+        });
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn resource_export_keyboard_navigates_and_scrolls_submenu(cx: &mut gpui::TestAppContext) {
+        use super::*;
+        use gpui::KeyBinding;
+        use moeka_fs::path::ResourcePath;
+
+        cx.update(|cx| cx.bind_keys([KeyBinding::new("escape", Escape, Some("MarkdownEditor"))]));
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("document.md");
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let mut editor = EditorView::new_with_mode(cx, true, false, Some("text"), false);
+            editor.embedded_editor = false;
+            editor.ui_language = UiLanguage::English;
+            editor.styles.ui.spec.animations_enabled = false;
+            editor.styles.context_menu.menu_specular_highlight = gpui::white();
+            editor
+        });
+        cx.simulate_resize(gpui::size(px(500.0), px(140.0)));
+        for corners in [crate::style::UiCorners::Half, crate::style::UiCorners::Full] {
+            cx.update(|window, cx| {
+                window.focus(&editor.read(cx).focus_handle);
+                editor.update(cx, |editor, cx| {
+                    editor.styles.ui.base_spec.appearance.corners = corners;
+                    editor.open_context_menu(
+                        ContextMenu {
+                            position: gpui::point(px(10.0), px(10.0)),
+                            kind: ContextMenuKind::FileTreeResource {
+                                resource: ResourcePath::local(&path),
+                                is_dir: false,
+                                is_root: false,
+                                generation: editor.remote_generation,
+                            },
+                        },
+                        false,
+                        cx,
+                    );
+                });
+            });
+            cx.run_until_parked();
+            cx.simulate_keystrokes("home down down right end");
+            cx.run_until_parked();
+            let item = cx
+                .debug_bounds("menu-item-PNG\n(Copy to Clipboard)")
+                .expect("last export row");
+            cx.update(|_, cx| {
+                let editor = editor.read(cx);
+                assert_eq!(editor.resource_export_selected, Some(7));
+                let scroll = &editor.resource_export_scroll;
+                let viewport = scroll.bounds();
+                assert!(scroll.offset().y < px(0.0));
+                assert!(item.top() >= viewport.top() - px(1.0));
+                assert!(item.bottom() <= viewport.bottom() + px(1.0));
+            });
+            cx.simulate_keystrokes("left right escape");
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let editor = editor.read(cx);
+                assert!(editor.context_menu.is_some());
+                assert!(editor.context_submenu.is_none());
+                assert!(editor.resource_export_selected.is_none());
+                assert_eq!(editor.context_menu_focus.focused(window), Some(0));
+            });
+        }
+        cx.simulate_keystrokes("right");
+        cx.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.selected_sidebar_paths.insert(path.clone());
+                editor
+                    .selected_sidebar_paths
+                    .insert(directory.path().join("other.md"));
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert!(editor.read(cx).context_menu.is_some());
+            assert!(!editor.read(cx).notifications.is_empty());
+        });
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn resource_menu_keyboard_rejects_stale_remote_connection(cx: &mut gpui::TestAppContext) {
+        use super::*;
+        use moeka_fs::path::{FilesystemId, NativePath, ResourcePath};
+
+        let resource = ResourcePath {
+            filesystem: FilesystemId::Ssh([7; 32]),
+            path: NativePath::unix_absolute("/workspace/document.md").unwrap(),
+        };
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let mut editor = EditorView::new_with_mode(cx, true, false, Some("text"), false);
+            editor.embedded_editor = false;
+            editor.styles.ui.spec.animations_enabled = false;
+            editor
+        });
+        cx.update(|window, cx| {
+            window.focus(&editor.read(cx).focus_handle);
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string("unchanged".into()));
+            editor.update(cx, |editor, cx| {
+                editor.open_context_menu(
+                    ContextMenu {
+                        position: gpui::point(px(100.0), px(100.0)),
+                        kind: ContextMenuKind::FileTreeResource {
+                            resource,
+                            is_dir: false,
+                            is_root: false,
+                            generation: editor.remote_generation,
+                        },
+                    },
+                    false,
+                    cx,
+                );
+                editor.remote_generation += 1;
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("home enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().unwrap(),
+                "unchanged"
+            );
+            assert!(!editor.read(cx).notifications.is_empty());
+        });
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn resource_menu_keyboard_rejects_changed_clipboard(cx: &mut gpui::TestAppContext) {
+        use super::*;
+        use moeka_fs::path::ResourcePath;
+
+        let directory = tempfile::tempdir().unwrap();
+        let destination = directory.path().join("destination");
+        let first = ResourcePath::local(&directory.path().join("first.md"));
+        let second = ResourcePath::local(&directory.path().join("second.md"));
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let mut editor = EditorView::new_with_mode(cx, true, false, Some("text"), false);
+            editor.embedded_editor = false;
+            editor.styles.ui.spec.animations_enabled = false;
+            editor
+        });
+        cx.update(|window, cx| {
+            window.focus(&editor.read(cx).focus_handle);
+            editor.update(cx, |editor, cx| {
+                editor.set_resource_clipboard(vec![first], false);
+                editor.open_context_menu(
+                    ContextMenu {
+                        position: gpui::point(px(100.0), px(100.0)),
+                        kind: ContextMenuKind::FileTreeResource {
+                            resource: ResourcePath::local(&destination),
+                            is_dir: true,
+                            is_root: true,
+                            generation: editor.remote_generation,
+                        },
+                    },
+                    false,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("home down down");
+        cx.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.set_resource_clipboard(vec![second], true);
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert!(!editor.read(cx).notifications.is_empty());
+            assert!(!destination.exists());
+        });
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn front_matter_menu_keyboard_respects_read_only_and_stale_context(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::*;
+
+        let source = "---\nvalue: hello\n---\n";
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let mut editor = EditorView::new_with_mode(cx, true, false, Some(source), false);
+            editor.embedded_editor = false;
+            editor.styles.ui.spec.animations_enabled = false;
+            editor.active_file_kind_cache = Some(FileKind::Markdown);
+            editor
+        });
+        cx.simulate_resize(gpui::size(px(500.0), px(140.0)));
+        cx.update(|window, cx| {
+            window.focus(&editor.read(cx).focus_handle);
+            editor.update(cx, |editor, cx| {
+                editor.open_context_menu(
+                    ContextMenu {
+                        position: gpui::point(px(10.0), px(10.0)),
+                        kind: ContextMenuKind::FrontMatterType {
+                            line: 1,
+                            pane_id: editor.current_pane_id(),
+                            tab_id: editor.active_tab_id.clone(),
+                            source: editor.buffer.text().into(),
+                        },
+                    },
+                    false,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("end");
+        cx.run_until_parked();
+        let row = cx
+            .debug_bounds("front-matter-type-Object")
+            .expect("last type choice");
+        cx.update(|_, cx| {
+            let editor = editor.read(cx);
+            let viewport = editor.workspace_menu_scroll.bounds();
+            assert!(editor.workspace_menu_scroll.offset().y < px(0.0));
+            assert!(row.top() >= viewport.top() - px(1.0));
+            assert!(row.bottom() <= viewport.bottom() + px(1.0));
+        });
+        cx.simulate_keystrokes("home down down enter");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let editor = editor.read(cx);
+            assert_eq!(
+                front_matter::property_type(&editor.buffer, &editor.decorations, 1),
+                Some(front_matter::FrontMatterType::Checkbox)
+            );
+            assert!(editor.context_menu.is_none());
+            assert!(editor.focus_handle.is_focused(window));
+        });
+        cx.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.open_context_menu(
+                    ContextMenu {
+                        position: gpui::point(px(10.0), px(10.0)),
+                        kind: ContextMenuKind::FrontMatterType {
+                            line: 1,
+                            pane_id: editor.current_pane_id(),
+                            tab_id: editor.active_tab_id.clone(),
+                            source: editor.buffer.text().into(),
+                        },
+                    },
+                    false,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("end");
+        cx.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                if let Some(ContextMenu {
+                    kind: ContextMenuKind::FrontMatterType { source, .. },
+                    ..
+                }) = &mut editor.context_menu
+                {
+                    *source = "stale".into();
+                }
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let editor = editor.read(cx);
+            assert_eq!(
+                front_matter::property_type(&editor.buffer, &editor.decorations, 1),
+                Some(front_matter::FrontMatterType::Checkbox)
+            );
+            assert!(!editor.notifications.is_empty());
+        });
+        cx.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.embedded_read_only = true;
+                editor.open_context_menu(
+                    ContextMenu {
+                        position: gpui::point(px(10.0), px(10.0)),
+                        kind: ContextMenuKind::FrontMatterType {
+                            line: 1,
+                            pane_id: editor.current_pane_id(),
+                            tab_id: editor.active_tab_id.clone(),
+                            source: editor.buffer.text().into(),
+                        },
+                    },
+                    false,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("home enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let editor = editor.read(cx);
+            assert!(editor.workspace_menu_selected.is_none());
+            assert_eq!(
+                front_matter::property_type(&editor.buffer, &editor.decorations, 1),
+                Some(front_matter::FrontMatterType::Checkbox)
+            );
+        });
+    }
+
     #[test]
     fn tab_bar_reserves_global_sidebar_button_during_panel_animation() {
         assert_eq!(sidebar_button_tab_bar_inset(80.0, 40.0, 0.0), 120.0);
@@ -93,9 +2337,20 @@ mod tests {
                     assert_eq!(editor.read(cx).sidebar_visible, visible);
                 });
                 cx.simulate_click(bounds.center(), Default::default());
+                cx.run_until_parked();
                 cx.update(|_, cx| {
                     assert_eq!(editor.read(cx).sidebar_visible, !visible);
                 });
+                for expected in [visible, !visible] {
+                    cx.simulate_keystrokes("space");
+                    cx.simulate_event(gpui::KeyUpEvent {
+                        keystroke: gpui::Keystroke::parse("space").unwrap(),
+                    });
+                    cx.run_until_parked();
+                    cx.update(|_, cx| {
+                        assert_eq!(editor.read(cx).sidebar_visible, expected);
+                    });
+                }
             }
         }
         cx.update(|_, cx| {
@@ -132,6 +2387,114 @@ mod tests {
                 editor.update(cx, |editor, cx| editor.close_context_menu_immediately(cx))
             });
         }
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn sidebar_settings_menu_restores_trigger_focus_for_keyboard_use(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::*;
+
+        cx.update(|cx| {
+            cx.bind_keys([gpui::KeyBinding::new(
+                "escape",
+                Escape,
+                Some("MarkdownEditor"),
+            )]);
+        });
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let mut editor = EditorView::new_with_mode(cx, true, false, Some("text"), false);
+            editor.embedded_editor = false;
+            editor.sidebar_visible = true;
+            editor.set_sidebar_width_immediately(320.0);
+            editor.styles.ui.spec.animations_enabled = false;
+            editor
+        });
+        cx.run_until_parked();
+        let bounds = cx
+            .debug_bounds("sidebar-settings")
+            .expect("sidebar settings");
+        cx.simulate_click(bounds.center(), Default::default());
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert!(matches!(
+                editor.read(cx).context_menu.as_ref().map(|menu| &menu.kind),
+                Some(ContextMenuKind::SidebarSettings)
+            ));
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(editor.read(cx).context_menu.is_none());
+            assert!(window.focused(cx).is_some());
+        });
+        cx.simulate_keystrokes("space");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("space").unwrap(),
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert!(matches!(
+                editor.read(cx).context_menu.as_ref().map(|menu| &menu.kind),
+                Some(ContextMenuKind::SidebarSettings)
+            ));
+        });
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn sidebar_header_menu_restores_trigger_focus_for_keyboard_use(cx: &mut gpui::TestAppContext) {
+        use super::*;
+
+        cx.update(|cx| {
+            cx.bind_keys([gpui::KeyBinding::new(
+                "escape",
+                Escape,
+                Some("MarkdownEditor"),
+            )]);
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().to_path_buf();
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let mut editor = EditorView::new_with_mode(cx, true, false, Some("text"), false);
+            editor.embedded_editor = false;
+            editor.sidebar_visible = true;
+            editor.workspaces = vec![root.clone()];
+            editor.sidebar_root = root;
+            editor.set_sidebar_width_immediately(320.0);
+            editor.styles.ui.spec.animations_enabled = false;
+            editor
+        });
+        cx.run_until_parked();
+        let bounds = cx
+            .debug_bounds("sidebar-header-sort")
+            .expect("sidebar sort");
+        cx.simulate_click(bounds.center(), Default::default());
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert!(matches!(
+                editor.read(cx).context_menu.as_ref().map(|menu| &menu.kind),
+                Some(ContextMenuKind::SidebarSort { file_list: false })
+            ));
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(editor.read(cx).context_menu.is_none());
+            assert!(window.focused(cx).is_some());
+        });
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert!(matches!(
+                editor.read(cx).context_menu.as_ref().map(|menu| &menu.kind),
+                Some(ContextMenuKind::SidebarSort { file_list: false })
+            ));
+        });
     }
 
     #[cfg(feature = "gpui-test-support")]
@@ -285,7 +2648,7 @@ impl EditorView {
                 },
             );
         }
-        tooltip::with_tooltip(
+        let trigger = crate::ui::interaction::focusable_control(
             div()
                 .id("global-sidebar-toggle")
                 .debug_selector(|| "global-sidebar-toggle".into())
@@ -316,19 +2679,20 @@ impl EditorView {
                             icon.text_color(style.hover.foreground)
                         }),
                     ),
-                )
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                        if !has_workspace {
-                            this.open_add_workspace_menu(event.position, cx);
-                        } else {
-                            this.toggle_sidebar_visibility(cx);
-                        }
-                    }),
                 ),
+            true,
+            self.styles.ui.control.ring.shadows(self.ui_scale),
+        )
+        .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+            cx.stop_propagation();
+            if !has_workspace {
+                this.open_add_workspace_menu(event.position(), cx);
+            } else {
+                this.toggle_sidebar_visibility(cx);
+            }
+        }));
+        tooltip::with_tooltip(
+            trigger,
             cx.entity().clone(),
             title,
             Some(crate::editor::shortcut::hint("secondary-shift-s")),
@@ -414,11 +2778,12 @@ impl EditorView {
                         .child(
                             div()
                                 .id("utility-panel-resize-handle")
+                                .occlude()
                                 .absolute()
                                 // Span the full column height (including the
                                 // tab bar spacer) so the resize indicator runs
                                 // continuously to the top of the window.
-                                .left(px(0.0))
+                                .left(px(-handle_width / 2.0))
                                 .top_0()
                                 .w(px(handle_width))
                                 .h_full()
@@ -429,7 +2794,7 @@ impl EditorView {
                                     // left border.
                                     div()
                                         .absolute()
-                                        .left(px(0.0))
+                                        .left(px(handle_width / 2.0))
                                         .top_0()
                                         .w(px(hover_indicator_width))
                                         .h_full()
@@ -532,11 +2897,11 @@ impl EditorView {
         let title = SharedString::from(tooltip_title);
         let subtitle = tooltip_subtitle.map(SharedString::from);
 
-        let button = crate::ui::button::icon_button(
-            id,
-            self.styles.toolbar_button(button_height),
-            Default::default(),
-            1.0,
+        let style = self.styles.toolbar_button(button_height);
+        let button = crate::ui::interaction::focusable_control(
+            crate::ui::button::icon_button(id, style, Default::default(), 1.0),
+            true,
+            style.ring.shadows(self.ui_scale),
         )
         .w(px(button_width))
         .group(id)
@@ -547,13 +2912,10 @@ impl EditorView {
                 .opacity(base_opacity)
                 .group_hover(id, move |icon| icon.opacity(hover_opacity)),
         )
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                on_click(this, cx);
-            }),
-        );
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            on_click(this, cx);
+        }));
         tooltip::with_tooltip(button, cx.entity().clone(), title, subtitle)
     }
 
@@ -719,6 +3081,15 @@ impl EditorView {
 
 impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.dialog.is_none() {
+            self.dialog_focus.leave(window);
+        }
+        if self.dialog.is_none() && !self.context_menu_takes_focus() {
+            self.context_menu_focus.leave(window);
+        }
+        if self.preview_overlay.is_none() {
+            self.preview_overlay_focus.leave(window);
+        }
         self.prune_pdf_views();
         if !self.sidebar_root.as_os_str().is_empty() {
             self.ensure_sidebar_filter_input(cx);
@@ -759,6 +3130,7 @@ impl Render for EditorView {
         self.sync_system_appearance(window, cx);
         self.sync_system_motion(window, cx);
         self.presentation_window = Some(window.window_handle());
+        self.install_context_menu_key_priority(cx);
         if std::mem::take(&mut self.theme_color_transition_pending) || !self.animations_enabled() {
             window.start_color_transition(
                 self.styles
@@ -1102,16 +3474,20 @@ impl Render for EditorView {
             self.ui_scale,
         )
         .id("editor-root")
+        .tab_group()
         .key_context(if self.sidebar_has_keyboard_focus() {
             "MarkdownEditor Sidebar"
         } else {
             "MarkdownEditor"
         })
-        .track_focus(&self.focus_handle(cx))
+        .track_focus(&self.window_focus_handle)
         .capture_action(cx.listener(|this, _: &crate::actions::Escape, _, cx| {
             if this.remote_input.is_some() {
                 this.cancel_remote_input(cx);
                 cx.stop_propagation();
+                return;
+            }
+            if this.dialog.is_some() || this.context_menu.is_some() {
                 return;
             }
             this.clear_search_inputs(cx);
@@ -1123,7 +3499,34 @@ impl Render for EditorView {
                     cx.stop_propagation();
                     return;
                 }
+                if this.dialog.is_some() || this.context_menu.is_some() {
+                    return;
+                }
                 this.clear_search_inputs(cx);
+            }
+        }))
+        .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+            if this.context_menu_takes_focus()
+                && matches!(
+                    crate::ui::interaction::menu_key(event),
+                    crate::ui::interaction::MenuKey::Modified
+                )
+            {
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+        }))
+        .capture_key_down(cx.listener(Self::on_workspace_menu_key_down))
+        .capture_key_down(cx.listener(Self::on_tab_menu_key_down))
+        .capture_key_down(cx.listener(Self::on_pdf_menu_key_down))
+        .capture_key_down(cx.listener(Self::on_resource_menu_key_down))
+        .capture_key_down(cx.listener(Self::on_front_matter_menu_key_down))
+        .capture_key_down(cx.listener(Self::on_toolbar_format_menu_key_down))
+        .capture_key_down(cx.listener(Self::on_context_menu_priority_key_down))
+        .capture_key_up(cx.listener(|this, _, window, cx| {
+            if this.context_menu_takes_focus() {
+                window.prevent_default();
+                cx.stop_propagation();
             }
         }))
         .on_modifiers_changed(
@@ -1142,31 +3545,126 @@ impl Render for EditorView {
                 }
             }),
         )
-        .on_action(cx.listener(Self::on_undo))
-        .on_action(cx.listener(Self::on_redo))
-        .on_action(cx.listener(Self::on_backspace))
-        .on_action(cx.listener(Self::on_delete))
-        .on_action(cx.listener(Self::on_left))
-        .on_action(cx.listener(Self::on_right))
-        .on_action(cx.listener(Self::on_up))
-        .on_action(cx.listener(Self::on_down))
-        .on_action(cx.listener(Self::on_select_left))
-        .on_action(cx.listener(Self::on_select_right))
-        .on_action(cx.listener(Self::on_select_up))
-        .on_action(cx.listener(Self::on_select_down))
-        .on_action(cx.listener(Self::on_select_all))
-        .on_action(cx.listener(Self::on_home))
-        .on_action(cx.listener(Self::on_end))
-        .on_action(cx.listener(Self::on_select_home))
-        .on_action(cx.listener(Self::on_select_end))
-        .on_action(cx.listener(Self::on_enter))
+        .on_action(cx.listener(|this, action: &Undo, window, cx| {
+            if this.focus_handle.is_focused(window) {
+                this.on_undo(action, window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, action: &Redo, window, cx| {
+            if this.focus_handle.is_focused(window) {
+                this.on_redo(action, window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, action: &Backspace, window, cx| {
+            if this.focus_handle.is_focused(window) || this.sidebar_has_keyboard_focus() {
+                this.on_backspace(action, window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, action: &Delete, window, cx| {
+            if this.focus_handle.is_focused(window) || this.sidebar_has_keyboard_focus() {
+                this.on_delete(action, window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, action: &Left, window, cx| {
+            if this.focus_handle.is_focused(window) || this.sidebar_has_keyboard_focus() {
+                this.on_left(action, window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, action: &Right, window, cx| {
+            if this.focus_handle.is_focused(window) || this.sidebar_has_keyboard_focus() {
+                this.on_right(action, window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, action: &Up, window, cx| {
+            if this.focus_handle.is_focused(window) || this.sidebar_has_keyboard_focus() {
+                this.on_up(action, window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, action: &Down, window, cx| {
+            if this.focus_handle.is_focused(window) || this.sidebar_has_keyboard_focus() {
+                this.on_down(action, window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, action: &SelectLeft, window, cx| {
+            if this.focus_handle.is_focused(window) {
+                this.on_select_left(action, window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, action: &SelectRight, window, cx| {
+            if this.focus_handle.is_focused(window) {
+                this.on_select_right(action, window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, action: &SelectUp, window, cx| {
+            if this.focus_handle.is_focused(window) {
+                this.on_select_up(action, window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, action: &SelectDown, window, cx| {
+            if this.focus_handle.is_focused(window) {
+                this.on_select_down(action, window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, action: &SelectAll, window, cx| {
+            if this.focus_handle.is_focused(window) {
+                this.on_select_all(action, window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, action: &Home, window, cx| {
+            if this.focus_handle.is_focused(window) {
+                this.on_home(action, window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, action: &End, window, cx| {
+            if this.focus_handle.is_focused(window) {
+                this.on_end(action, window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, action: &SelectHome, window, cx| {
+            if this.focus_handle.is_focused(window) {
+                this.on_select_home(action, window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, action: &SelectEnd, window, cx| {
+            if this.focus_handle.is_focused(window) {
+                this.on_select_end(action, window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, action: &Enter, window, cx| {
+            if this.dialog.is_some()
+                || this.focus_handle.is_focused(window)
+                || this.sidebar_has_keyboard_focus()
+            {
+                this.on_enter(action, window, cx);
+            }
+        }))
         .on_action(cx.listener(Self::on_tab))
         .on_action(cx.listener(Self::on_back_tab))
-        .on_action(cx.listener(Self::on_copy))
-        .on_action(cx.listener(Self::on_cut))
-        .on_action(cx.listener(Self::on_paste))
-        .on_action(cx.listener(Self::on_paste_plain_text))
-        .on_action(cx.listener(Self::on_insert_soft_break))
+        .on_action(cx.listener(|this, action: &Copy, window, cx| {
+            if this.focus_handle.is_focused(window) || this.sidebar_has_keyboard_focus() {
+                this.on_copy(action, window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, action: &Cut, window, cx| {
+            if this.focus_handle.is_focused(window) || this.sidebar_has_keyboard_focus() {
+                this.on_cut(action, window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, action: &Paste, window, cx| {
+            if this.focus_handle.is_focused(window) || this.sidebar_has_keyboard_focus() {
+                this.on_paste(action, window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, action: &PastePlainText, window, cx| {
+            if this.focus_handle.is_focused(window) {
+                this.on_paste_plain_text(action, window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, action: &InsertSoftBreak, window, cx| {
+            if this.focus_handle.is_focused(window) {
+                this.on_insert_soft_break(action, window, cx);
+            }
+        }))
         .on_action(cx.listener(Self::on_show_character_palette))
         .on_action(cx.listener(Self::on_move_word_left))
         .on_action(cx.listener(Self::on_move_word_right))
@@ -1393,6 +3891,7 @@ impl Render for EditorView {
             .child(
                 div()
                     .id("sidebar-resize-handle")
+                    .occlude()
                     .absolute()
                     .left(px(sidebar_w - handle_width / 2.0))
                     .top_0()
@@ -1419,7 +3918,9 @@ impl Render for EditorView {
                     }))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                        cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
                             this.sidebar_resizing = true;
                             cx.notify();
                         }),
@@ -1427,6 +3928,7 @@ impl Render for EditorView {
                     .on_mouse_up(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
                             this.sidebar_resizing = false;
                             cx.notify();
                         }),
@@ -1443,6 +3945,7 @@ impl Render for EditorView {
                 this.child(
                     div()
                         .id("file-list-resize-handle")
+                        .occlude()
                         .absolute()
                         .left(px(sidebar_w + file_list_w - handle_width / 2.0))
                         .top_0()
@@ -1474,7 +3977,9 @@ impl Render for EditorView {
                         }))
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                            cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
                                 let border_x = this.sidebar_width() + this.file_list_width();
                                 this.file_list_resize_grab_offset_x =
                                     f32::from(event.position.x) - border_x;
@@ -1485,6 +3990,7 @@ impl Render for EditorView {
                         .on_mouse_up(
                             MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
                                 this.finish_file_list_resize(cx);
                             }),
                         )
@@ -1500,6 +4006,7 @@ impl Render for EditorView {
                 this.child(
                     div()
                         .id("workspace-search-resize-handle")
+                        .occlude()
                         .absolute()
                         .left(px(sidebar_w + file_list_w + search_w - handle_width / 2.0))
                         .top_0()
@@ -1515,7 +4022,9 @@ impl Render for EditorView {
                         // fast pointer cannot outrun this thin hit area.
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                            cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
                                 this.workspace_search_resizing = true;
                                 cx.notify();
                             }),
@@ -1985,8 +4494,20 @@ impl Render for EditorView {
                     .on_mouse_down(MouseButton::Left, cx.listener(|_this, _, _, _cx| {})),
             ))
         })
+        .when(
+            show_empty_workspace
+                || self.active_tab_is_settings()
+                || self.active_tab_is_terminal()
+                || self.active_tab_is_pdf()
+                || self.active_tab_is_image()
+                || self.active_tab_is_binary(),
+            |this| this.child(div().size_0().track_focus(&self.focus_handle)),
+        )
         .when(self.context_menu.is_some(), |this| {
-            this.child(deferred(self.render_context_menu(cx)))
+            if self.context_menu_takes_focus() {
+                self.context_menu_focus.enter(&[0], 0, window, cx);
+            }
+            this.child(deferred(self.render_context_menu(window, cx)))
         })
         .when_some(
             crate::text_input::render_input_context_menu(window, cx),
@@ -2001,6 +4522,9 @@ impl Render for EditorView {
             )
         })
         .when(self.preview_overlay.is_some(), |this| {
+            if self.dialog.is_none() && !self.context_menu_takes_focus() {
+                self.preview_overlay_focus.enter(&[0], 0, window, cx);
+            }
             this.child(deferred(self.render_preview_overlay(cx)).with_priority(2))
         })
         .when(self.settings_font_picker.is_some(), |this| {

@@ -1096,6 +1096,7 @@ impl EditorView {
 
         if self.active_tab_supports_text_buffer() {
             window.focus(&self.focus_handle(cx));
+            window.prevent_default();
         }
 
         if event.button == MouseButton::Left && self.line_format_toolbar_line.is_some() {
@@ -2295,7 +2296,12 @@ impl EditorView {
             self.open_context_menu(
                 ContextMenu {
                     position: event.position,
-                    kind: ContextMenuKind::Image,
+                    kind: ContextMenuKind::Image {
+                        pane_id: self.current_pane_id(),
+                        tab_id: self.active_tab_id.clone(),
+                        path: self.current_file_path.clone(),
+                        generation: self.remote_generation,
+                    },
                 },
                 true,
                 cx,

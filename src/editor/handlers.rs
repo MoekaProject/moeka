@@ -1030,6 +1030,22 @@ impl EditorView {
         if crate::text_input::dismiss_input_context_menu(window, cx) {
             return;
         }
+        if self.dialog.is_some() {
+            self.dismiss_dialog(cx);
+            return;
+        }
+        if self.context_menu.is_some() {
+            if self.context_submenu.take().is_some() {
+                self.context_submenu_aim = None;
+                self.context_submenu_hovered = false;
+                self.resource_export_selected = None;
+                self.table_size_hover = None;
+                cx.notify();
+            } else {
+                self.close_context_menu(cx);
+            }
+            return;
+        }
         if self.line_diff_selection.take().is_some() {
             self.line_diff_selection_dragging = false;
             cx.notify();
@@ -1072,20 +1088,12 @@ impl EditorView {
             self.close_workspace_search(window, cx);
             return;
         }
-        if self.dialog.is_some() {
-            self.dismiss_dialog(cx);
-            return;
-        }
         if self.search_visible {
             self.dismiss_search(window, cx);
             return;
         }
         if self.sidebar_edit.is_some() {
             self.cancel_sidebar_edit(cx);
-            return;
-        }
-        if self.context_menu.is_some() {
-            self.close_context_menu(cx);
             return;
         }
         if self.slash_menu_start.is_some() {
@@ -2329,7 +2337,21 @@ impl EditorView {
         true
     }
 
-    pub(crate) fn on_enter(&mut self, _: &Enter, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn on_enter(&mut self, _: &Enter, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dialog.is_some() {
+            let focused = self.dialog_focus.focused(window).filter(|index| {
+                self.dialog
+                    .as_ref()
+                    .is_some_and(|dialog| dialog.focusable_buttons().contains(index))
+            });
+            match focused {
+                Some(0) => self.dismiss_dialog(cx),
+                Some(1) => self.confirm_dialog(cx),
+                Some(2) => self.save_and_close_dialog(window, cx),
+                _ => {}
+            }
+            return;
+        }
         if self.sidebar_has_keyboard_focus() {
             if self.sidebar_edit.is_some() {
                 self.commit_sidebar_edit(cx);
@@ -2696,7 +2718,15 @@ impl EditorView {
         self.pause_blinking(cx);
     }
 
-    pub(crate) fn on_tab(&mut self, _: &Tab, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn on_tab(&mut self, _: &Tab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dialog.is_some() {
+            self.navigate_dialog_focus(true, window);
+            return;
+        }
+        if !self.focus_handle.is_focused(window) {
+            window.focus_next();
+            return;
+        }
         if !self.begin_content_edit(cx) {
             return;
         }
@@ -2745,7 +2775,15 @@ impl EditorView {
         self.pause_blinking(cx);
     }
 
-    pub(crate) fn on_back_tab(&mut self, _: &BackTab, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn on_back_tab(&mut self, _: &BackTab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dialog.is_some() {
+            self.navigate_dialog_focus(false, window);
+            return;
+        }
+        if !self.focus_handle.is_focused(window) {
+            window.focus_prev();
+            return;
+        }
         if !self.begin_content_edit(cx) {
             return;
         }

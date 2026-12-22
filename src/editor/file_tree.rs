@@ -555,7 +555,7 @@ impl EditorView {
             true,
             cx,
         );
-        window.focus(&self.focus_handle);
+        window.focus(&self.window_focus_handle);
     }
 
     pub(super) fn select_file_list_resource(
@@ -1681,7 +1681,7 @@ impl EditorView {
                 }
             }
         }
-        window.focus(&self.focus_handle);
+        window.focus(&self.window_focus_handle);
         window.prevent_default();
         cx.notify();
     }
@@ -1725,6 +1725,6 @@ impl EditorView {
             true,
             cx,
         );
-        window.focus(&self.focus_handle);
+        window.focus(&self.window_focus_handle);
     }
 }

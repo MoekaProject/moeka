@@ -1441,6 +1441,7 @@ impl Element for Div {
             .as_mut()
             .map(|provider| provider.provide(window, cx));
 
+        let reveal_scroll = self.interactivity.tracked_scroll_handle.clone();
         window.with_image_cache(image_cache, |window| {
             self.interactivity.paint(
                 global_id,
@@ -1455,9 +1456,11 @@ impl Element for Div {
                         return;
                     }
 
-                    for child in &mut self.children {
-                        child.paint(window, cx);
-                    }
+                    window.with_tab_reveal_scroll(reveal_scroll.as_ref(), |window| {
+                        for child in &mut self.children {
+                            child.paint(window, cx);
+                        }
+                    });
                 },
             )
         });
@@ -1815,7 +1818,11 @@ impl Interactivity {
                     tab_group = self.tab_index;
                 }
                 if let Some(focus_handle) = &self.tracked_focus_handle {
-                    window.next_frame.tab_stops.insert(focus_handle);
+                    let scrolls = window.tab_reveal_scrolls().to_vec();
+                    window
+                        .next_frame
+                        .tab_stops
+                        .insert_with_geometry(focus_handle, bounds, scrolls);
                 }
 
                 window.with_element_opacity(style.opacity, |window| {
@@ -2489,6 +2496,7 @@ impl Interactivity {
 
             if let Some(focus_style) = self.focus_style.as_ref()
                 && focus_handle.is_focused(window)
+                && window.focus_visible()
             {
                 style.refine(focus_style);
             }
@@ -2500,16 +2508,25 @@ impl Interactivity {
                     && let Some(group_hitbox_id) = GroupHitboxes::get(&group_hover.group, cx)
                 {
                     crate::hover_transition::apply_hover_style(
-                        &mut style, &group_hover.style, group_hitbox_id.is_hovered(window),
-                        hitbox, self.element_id.is_some(), Some(&group_hover.group), window,
+                        &mut style,
+                        &group_hover.style,
+                        group_hitbox_id.is_hovered(window),
+                        hitbox,
+                        self.element_id.is_some(),
+                        Some(&group_hover.group),
+                        window,
                     );
                 }
 
-                if let Some(hover_style) = self.hover_style.as_ref()
-                {
+                if let Some(hover_style) = self.hover_style.as_ref() {
                     crate::hover_transition::apply_hover_style(
-                        &mut style, hover_style, hitbox.is_hovered(window),
-                        hitbox, self.element_id.is_some(), None, window,
+                        &mut style,
+                        hover_style,
+                        hitbox.is_hovered(window),
+                        hitbox,
+                        self.element_id.is_some(),
+                        None,
+                        window,
                     );
                 }
             }
@@ -3134,6 +3151,61 @@ impl ScrollHandle {
     /// Return the bounds into which this child is painted
     pub fn bounds(&self) -> Bounds<Pixels> {
         self.0.borrow().bounds
+    }
+
+    pub(crate) fn reveal_bounds(
+        &self,
+        bounds: Bounds<Pixels>,
+        viewport_shift: Point<Pixels>,
+        margin: Pixels,
+    ) -> Point<Pixels> {
+        fn reveal_axis(
+            start: Pixels,
+            end: Pixels,
+            viewport_start: Pixels,
+            viewport_end: Pixels,
+            offset: Pixels,
+            max_offset: Pixels,
+            margin: Pixels,
+        ) -> Pixels {
+            let margin = margin.min((viewport_end - viewport_start) / 2.0);
+            let delta = if start < viewport_start + margin {
+                viewport_start + margin - start
+            } else if end > viewport_end - margin {
+                viewport_end - margin - end
+            } else {
+                px(0.0)
+            };
+            (offset + delta).clamp(-max_offset, px(0.0)) - offset
+        }
+
+        let state = self.0.borrow();
+        let mut offset = state.offset.borrow_mut();
+        let mut delta = Point::default();
+        if state.overflow.x == Overflow::Scroll {
+            delta.x = reveal_axis(
+                bounds.left(),
+                bounds.right(),
+                state.bounds.left() + viewport_shift.x,
+                state.bounds.right() + viewport_shift.x,
+                offset.x,
+                state.max_offset.width,
+                margin,
+            );
+        }
+        if state.overflow.y == Overflow::Scroll {
+            delta.y = reveal_axis(
+                bounds.top(),
+                bounds.bottom(),
+                state.bounds.top() + viewport_shift.y,
+                state.bounds.bottom() + viewport_shift.y,
+                offset.y,
+                state.max_offset.height,
+                margin,
+            );
+        }
+        *offset += delta;
+        delta
     }
 
     /// Get the bounds for a specific child.

@@ -303,46 +303,60 @@ impl EditorView {
                         this.reorder_workspace_key(&dragged.key, &key, after, cx);
                     })
                 });
-            div()
-                .flex_none()
-                .relative()
-                .h(px(strip_height))
-                .flex()
-                .items_center()
-                .min_w(px(self.scaled(ss.height_px * 3.0)))
-                .max_w(px(
-                    self.scaled(self.styles.tab_bar.tab_item_max_width_px * 0.75)
-                ))
-                .when(!floating_items, |this| {
-                    this.border_r(px(self.scaled(ss.border_width_px)))
-                        .border_color(ss.border)
-                })
-                .on_children_prepainted(move |bounds, _, _| {
-                    if let Some(bounds) = bounds.first().copied() {
-                        recorded_bounds
-                            .borrow_mut()
-                            .push((bounds_key.clone(), bounds));
+            crate::ui::interaction::focusable_control(
+                div()
+                    .flex_none()
+                    .relative()
+                    .h(px(strip_height))
+                    .flex()
+                    .items_center()
+                    .min_w(px(self.scaled(ss.height_px * 3.0)))
+                    .max_w(px(
+                        self.scaled(self.styles.tab_bar.tab_item_max_width_px * 0.75)
+                    ))
+                    .when(!floating_items, |this| {
+                        this.border_r(px(self.scaled(ss.border_width_px)))
+                            .border_color(ss.border)
+                    })
+                    .on_children_prepainted(move |bounds, _, _| {
+                        if let Some(bounds) = bounds.first().copied() {
+                            recorded_bounds
+                                .borrow_mut()
+                                .push((bounds_key.clone(), bounds));
+                        }
+                    })
+                    .id(SharedString::from(format!("workspace-strip-{key:?}"))),
+                true,
+                self.styles.ui.control.ring.shadows(self.ui_scale),
+            )
+            .debug_selector({
+                let key = key.clone();
+                move || format!("workspace-strip-{key:?}")
+            })
+            .when_some(indicator, |this, after| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(drop_width))
+                        .bg(drop_color)
+                        .when(after, |line| line.right_0())
+                        .when(!after, |line| line.left_0()),
+                )
+            })
+            .child(row)
+            .on_click({
+                let key = key.clone();
+                cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                    if matches!(event, gpui::ClickEvent::Keyboard(_)) {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        this.activate_workspace_key(key.clone(), cx);
                     }
                 })
-                .id(SharedString::from(format!("workspace-strip-{key:?}")))
-                .debug_selector({
-                    let key = key.clone();
-                    move || format!("workspace-strip-{key:?}")
-                })
-                .when_some(indicator, |this, after| {
-                    this.child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .w(px(drop_width))
-                            .bg(drop_color)
-                            .when(after, |line| line.right_0())
-                            .when(!after, |line| line.left_0()),
-                    )
-                })
-                .child(row)
-                .into_any_element()
+            })
+            .into_any_element()
         });
         div()
             .id("workspace-strip")
@@ -375,7 +389,7 @@ impl EditorView {
                                         if this.sidebar_edit.is_some()
                                             || this.remote_sidebar_edit.is_some()
                                         {
-                                            window.focus(&this.focus_handle);
+                                            window.focus(&this.window_focus_handle);
                                         }
                                         this.commit_sidebar_edit(cx);
                                         this.commit_remote_sidebar_edit(true, cx);
@@ -558,13 +572,13 @@ mod tests {
         use gpui::{AppContext as _, Entity, Render, Subscription, Window};
         struct Host(Entity<EditorView>, Subscription);
         impl Render for Host {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 self.0.update(cx, |editor, cx| {
                     div()
                         .size_full()
                         .relative()
                         .child(editor.render_workspace_strip(cx))
-                        .child(editor.render_context_menu(cx))
+                        .child(editor.render_context_menu(window, cx))
                 })
             }
         }
@@ -910,13 +924,13 @@ mod tests {
         use moeka_fs::path::{FilesystemId, NativePath, ResourcePath};
         struct Host(Entity<EditorView>, Subscription);
         impl Render for Host {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 self.0.update(cx, |editor, cx| {
                     div()
                         .size_full()
                         .relative()
                         .child(editor.render_workspace_strip(cx))
-                        .child(editor.render_context_menu(cx))
+                        .child(editor.render_context_menu(window, cx))
                 })
             }
         }

@@ -77,6 +77,7 @@ pub struct TextInput {
     pub(crate) placeholder: SharedString,
     pub(crate) styles: TextInputStyles,
     completion: Option<(String, String)>,
+    tab_navigation: bool,
     /// Multi-line mode: Enter inserts a newline instead of submitting, and the
     /// text lays out as stacked lines.
     pub(crate) multiline: bool,
@@ -117,6 +118,7 @@ impl TextInput {
             placeholder: placeholder.into(),
             styles,
             completion: None,
+            tab_navigation: false,
             multiline: false,
             last_layout: None,
             last_bounds: None,
@@ -137,6 +139,11 @@ impl TextInput {
         self.cursor_offset = self.text.len();
         self.selection_anchor = self.cursor_offset;
         cx.notify();
+    }
+
+    pub(crate) fn enable_tab_navigation(&mut self) {
+        self.tab_navigation = true;
+        self.focus_handle = self.focus_handle.clone().tab_index(0).tab_stop(true);
     }
 
     pub(crate) fn set_completion(
@@ -519,39 +526,43 @@ impl TextInput {
         cx.notify();
     }
 
-    fn render_context_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_context_menu(
+        &self,
+        selected: Option<context_menu::MenuItem>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let s = &self.styles.menu;
         let scale = self.styles.menu_scale;
         let menu_font_size = s.menu_item_font_size_px * scale;
         let padding_y = s.menu_padding_y_px * scale;
         let menu_width = self.styles.menu_width_px * scale;
-        let has_sel = self.has_selection();
         let language = crate::i18n::interface_language(cx);
 
         let item =
-            |id: &str,
-             label: &str,
-             enabled: bool,
-             cx: &mut Context<Self>,
-             action: fn(&mut TextInput, &mut Window, &mut Context<TextInput>)| {
+            |id: &str, label: &str, action: context_menu::MenuItem, cx: &mut Context<Self>| {
+                let enabled = action.enabled(self, cx);
                 crate::ui::list::list_item(
                     s.item(),
                     crate::style::ControlState {
                         disabled: !enabled,
+                        selected: selected == Some(action),
                         ..Default::default()
                     },
                     scale,
                 )
                 .id(SharedString::from(format!("ctx-{id}")))
                 .when(enabled, |el| {
-                    el.on_mouse_down(
+                    el.on_hover(cx.listener(move |_, hovered, window, cx| {
+                        if *hovered {
+                            context_menu::select(cx.entity().entity_id(), action, window, cx);
+                        }
+                    }))
+                    .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             window.prevent_default();
-                            context_menu::dismiss(window, cx);
-                            this.focus_handle.focus(window);
-                            action(this, window, cx);
+                            action.activate(this, window, cx);
                         }),
                     )
                 })
@@ -580,39 +591,27 @@ impl TextInput {
             .child(item(
                 "cut",
                 crate::i18n::text_input_menu_label(language, "cut"),
-                has_sel,
+                context_menu::MenuItem::Cut,
                 cx,
-                |this, w, cx| {
-                    this.on_cut(&TextInputCut, w, cx);
-                },
             ))
             .child(item(
                 "copy",
                 crate::i18n::text_input_menu_label(language, "copy"),
-                has_sel,
+                context_menu::MenuItem::Copy,
                 cx,
-                |this, w, cx| {
-                    this.on_copy(&TextInputCopy, w, cx);
-                },
             ))
             .child(item(
                 "paste",
                 crate::i18n::text_input_menu_label(language, "paste"),
-                cx.read_from_clipboard()
-                    .and_then(|item| item.text())
-                    .is_some_and(|text| !text.is_empty()),
+                context_menu::MenuItem::Paste,
                 cx,
-                |this, w, cx| {
-                    this.on_paste(&TextInputPaste, w, cx);
-                },
             ))
             .child(crate::ui::surface::separator(s.separator(), scale))
             .child(item(
                 "select-all",
                 crate::i18n::text_input_menu_label(language, "select_all"),
-                !self.text.is_empty(),
+                context_menu::MenuItem::SelectAll,
                 cx,
-                |this, w, cx| this.on_select_all(&TextInputSelectAll, w, cx),
             ))
     }
 
@@ -917,6 +916,7 @@ impl TextInput {
 impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_focused = self.focus_handle.is_focused(window);
+        let focus_visible = is_focused && window.focus_visible();
         self.sync_blink_allowed(is_focused && window.is_window_active(), cx);
         let s = &self.styles;
         let height = s.text_input_height_px;
@@ -926,9 +926,36 @@ impl Render for TextInput {
             1
         };
         let total_height = height * line_count as f32;
-        crate::ui::input::input_shell(s, is_focused, total_height)
+        crate::ui::input::input_shell(s, is_focused, focus_visible, total_height)
             .key_context("TextInput")
             .track_focus(&self.focus_handle)
+            .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if !this.tab_navigation
+                    || this.multiline
+                    || this.marked_range.is_some()
+                    || event.keystroke.key != "tab"
+                {
+                    return;
+                }
+                match event.keystroke.modifiers {
+                    modifiers if modifiers == gpui::Modifiers::none() => {
+                        if this.completion_suffix().is_some() {
+                            return;
+                        }
+                        window.focus_next();
+                    }
+                    gpui::Modifiers {
+                        shift: true,
+                        control: false,
+                        alt: false,
+                        platform: false,
+                        function: false,
+                    } => window.focus_prev(),
+                    _ => return,
+                }
+                window.prevent_default();
+                cx.stop_propagation();
+            }))
             .on_action(cx.listener(|this, _: &crate::actions::Copy, window, cx| {
                 cx.stop_propagation();
                 this.on_copy(&TextInputCopy, window, cx);
@@ -1315,6 +1342,67 @@ impl IntoElement for TextElement {
 mod caret_tests {
     use super::*;
     use gpui::Element;
+
+    #[gpui::test]
+    fn tab_navigation_preserves_completion_and_composition(cx: &mut gpui::TestAppContext) {
+        use gpui::{AppContext as _, Render};
+
+        struct Host(Entity<TextInput>);
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let theme = crate::theme::ThemeKind::PaperWhite.build();
+                let styles = crate::style::Styles::from_theme(&theme, &theme);
+                gpui::div()
+                    .tab_group()
+                    .child(crate::ui::button::focusable_button(
+                        "before",
+                        styles.settings_picker(),
+                        Default::default(),
+                        1.0,
+                    ))
+                    .child(self.0.clone())
+                    .child(crate::ui::button::focusable_button(
+                        "after",
+                        styles.settings_picker(),
+                        Default::default(),
+                        1.0,
+                    ))
+            }
+        }
+
+        let input = cx.update(|cx| {
+            cx.new(|cx| {
+                let theme = crate::theme::ThemeKind::PaperWhite.build();
+                let styles = crate::style::Styles::from_theme(&theme, &theme)
+                    .input_styles(crate::style::InputRole::Search, 1.0);
+                let mut input = TextInput::new(styles, "", cx);
+                input.enable_tab_navigation();
+                input.set_text("/文", cx);
+                input.set_completion("/文", Some("档/".into()), cx);
+                input
+            })
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Host(input.clone()));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus(&input.focus_handle(cx)));
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert_eq!(input.read(cx).text(), "/文档/");
+            assert!(input.focus_handle(cx).is_focused(window));
+        });
+        cx.update(|_, cx| input.update(cx, |input, _| input.marked_range = Some(1..4)));
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        cx.update(|window, cx| assert!(input.focus_handle(cx).is_focused(window)));
+        cx.update(|_, cx| input.update(cx, |input, _| input.marked_range = None));
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        cx.update(|window, cx| assert!(!input.focus_handle(cx).is_focused(window)));
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked();
+        cx.update(|window, cx| assert!(input.focus_handle(cx).is_focused(window)));
+    }
 
     #[gpui::test]
     fn completion_is_only_visible_at_unselected_matching_text_end(cx: &mut gpui::TestAppContext) {

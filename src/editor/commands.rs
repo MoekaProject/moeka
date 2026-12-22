@@ -495,10 +495,11 @@ impl EditorView {
             .active_terminal_tab_id()
             .and_then(|tab| self.terminal_tab_state(&tab))
             .map(|state| &state.focus_handle);
-        self.command_focus_is_text_input = window
-            .focused(cx)
-            .as_ref()
-            .is_some_and(|focus| focus != &self.focus_handle && Some(focus) != terminal_focus);
+        self.command_focus_is_text_input = window.focused(cx).as_ref().is_some_and(|focus| {
+            focus != &self.focus_handle
+                && focus != &self.window_focus_handle
+                && Some(focus) != terminal_focus
+        });
         let entity = cx.entity();
         let pinned = self
             .active_tab_index()
@@ -601,6 +602,7 @@ impl EditorView {
         self.command_origin = Some(CommandOrigin {
             text_input: focus.as_ref().is_some_and(|focus| {
                 focus != &self.focus_handle
+                    && focus != &self.window_focus_handle
                     && !self
                         .active_terminal_tab_id()
                         .and_then(|tab| self.terminal_tab_state(&tab))

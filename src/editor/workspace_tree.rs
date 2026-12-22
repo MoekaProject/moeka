@@ -353,13 +353,21 @@ mod tests {
         let settings = cx
             .debug_bounds("sidebar-settings")
             .expect("settings footer");
-        assert!((f32::from(settings.bottom()) - 600.0).abs() < 2.0);
         cx.update(|_, cx| {
             let editor = editor.read(cx);
-            let separator = editor.styles.workspace_roots_separator().thickness_px;
+            let status_bar = editor.styles.status_bar();
+            let bottom_padding = editor.scaled(status_bar.bottom_padding_px);
+            let separator = if status_bar.show_top_border {
+                editor.styles.workspace_roots_separator().thickness_px
+            } else {
+                0.0
+            };
+            assert!((f32::from(settings.bottom()) - (600.0 - bottom_padding)).abs() < 2.0);
             assert!(
-                (f32::from(settings.size.height) + separator - editor.status_bar_height()).abs()
-                    < 1.0
+                (f32::from(settings.size.height) + separator + bottom_padding
+                    - editor.status_bar_height())
+                .abs()
+                    < 1.0,
             );
         });
         assert!(cx.debug_bounds("sidebar-help").is_none());
@@ -642,7 +650,7 @@ mod tests {
     }
 
     impl Render for TreeHarness {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let _ = &self.1;
             self.0.update(cx, |editor, cx| {
                 div()
@@ -650,7 +658,7 @@ mod tests {
                     .h(px(600.0))
                     .relative()
                     .child(editor.render_sidebar(false, cx))
-                    .child(editor.render_context_menu(cx))
+                    .child(editor.render_context_menu(window, cx))
             })
         }
     }
@@ -1100,7 +1108,7 @@ impl EditorView {
                 cx.stop_propagation();
                 window.prevent_default();
                 this.focus_workspace_row(root.clone(), cx);
-                window.focus(&this.focus_handle);
+                window.focus(&this.window_focus_handle);
             })
         })
         .on_click({

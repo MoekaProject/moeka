@@ -331,14 +331,14 @@ fn editor_window_options(cx: &App) -> WindowOptions {
             appears_transparent: true,
             traffic_light_position: Some(traffic_light_position),
         }),
-        window_background: WindowBackgroundAppearance::Transparent,
+        window_background: WindowBackgroundAppearance::Opaque,
         app_id,
         ..Default::default()
     }
 }
 
 fn configure_editor_window(window: &mut Window, _remember_main_window_frame: bool) {
-    window.set_background_appearance(WindowBackgroundAppearance::Transparent);
+    window.set_background_appearance(WindowBackgroundAppearance::Opaque);
     platform::window_chrome::apply_icon(window);
     #[cfg(target_os = "macos")]
     {
@@ -365,16 +365,9 @@ fn configure_editor_window(window: &mut Window, _remember_main_window_frame: boo
                     let _: bool = msg_send![ns_window, setFrameAutosaveName: autosave_name];
                 }
                 let () = msg_send![ns_window, setTitlebarSeparatorStyle: 0i64];
-                let clear_color: *mut objc::runtime::Object =
-                    msg_send![class!(NSColor), clearColor];
-                let () = msg_send![ns_window, setBackgroundColor: clear_color];
                 let () = msg_send![ns_window, setHasShadow: true];
                 let () = msg_send![ns_window, setMovableByWindowBackground: false];
-                let content_view: *mut objc::runtime::Object = msg_send![ns_window, contentView];
-                let () = msg_send![content_view, setWantsLayer: true];
-                let layer: *mut objc::runtime::Object = msg_send![content_view, layer];
-                let () = msg_send![layer, setCornerRadius: WINDOW_CONTENT_CORNER_RADIUS];
-                let () = msg_send![layer, setMasksToBounds: true];
+                editor::apply_macos_content_corner_radius_for_window(ns_window, false);
             }
         }
     }
@@ -445,7 +438,7 @@ fn open_external_paths(
 ) -> anyhow::Result<()> {
     let (handle, fresh_window) = match existing_editor_window(cx) {
         Some(handle) => (handle, false),
-        None => (open_editor_window(cx, false)?, true),
+        None => (open_editor_window(cx, true)?, true),
     };
     let editor = handle.entity(cx)?;
     open_launch_paths_with_policy(&editor, paths, markdown_only, fresh_window, cx);
@@ -511,7 +504,7 @@ fn dispatch_menu_without_window(action: &dyn Action, cx: &mut App) {
         return;
     }
     let action = action.boxed_clone();
-    match open_editor_window(cx, false) {
+    match open_editor_window(cx, true) {
         Ok(handle) => {
             let _ = handle.update(cx, |_, window, _| {
                 window.on_next_frame(move |window, cx| window.dispatch_action(action, cx));
@@ -592,7 +585,7 @@ fn main() {
             if let Some(window) = existing_editor_window(cx) {
                 restore_window(window.into(), cx);
             } else {
-                if let Err(error) = open_editor_window(cx, false) {
+                if let Err(error) = open_editor_window(cx, true) {
                     log_error!("failed to reopen main window: {error:#}");
                 }
             }

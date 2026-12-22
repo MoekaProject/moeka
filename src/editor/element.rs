@@ -20,6 +20,529 @@ use crate::markdown::{BlockType, CalloutKind, TableLineInfo};
 use super::helpers;
 use super::*;
 
+const SHAPED_TEXT_CACHE_CAPACITY: usize = 1024;
+const TABLE_LAYOUT_CACHE_CAPACITY: usize = 64;
+
+fn hash_hsla<H: std::hash::Hasher>(color: Hsla, state: &mut H) {
+    use std::hash::Hash as _;
+    color.h.to_bits().hash(state);
+    color.s.to_bits().hash(state);
+    color.l.to_bits().hash(state);
+    color.a.to_bits().hash(state);
+}
+
+fn hash_text_run<H: std::hash::Hasher>(run: &TextRun, state: &mut H) {
+    use std::hash::Hash as _;
+    run.len.hash(state);
+    run.font.family.hash(state);
+    run.font.weight.0.to_bits().hash(state);
+    std::mem::discriminant(&run.font.style).hash(state);
+    hash_hsla(run.color, state);
+    if let Some(bg) = run.background_color {
+        1u8.hash(state);
+        hash_hsla(bg, state);
+    } else {
+        0u8.hash(state);
+    }
+    if let Some(underline) = run.underline {
+        1u8.hash(state);
+        f32::from(underline.thickness).to_bits().hash(state);
+        underline.wavy.hash(state);
+        if let Some(color) = underline.color {
+            1u8.hash(state);
+            hash_hsla(color, state);
+        } else {
+            0u8.hash(state);
+        }
+    } else {
+        0u8.hash(state);
+    }
+    if let Some(strikethrough) = run.strikethrough {
+        1u8.hash(state);
+        f32::from(strikethrough.thickness).to_bits().hash(state);
+        if let Some(color) = strikethrough.color {
+            1u8.hash(state);
+            hash_hsla(color, state);
+        } else {
+            0u8.hash(state);
+        }
+    } else {
+        0u8.hash(state);
+    }
+}
+
+fn hash_shaped_text_request(
+    text: &str,
+    font_size_bits: u32,
+    wrap_width_bits: Option<u32>,
+    letter_spacing_bits: u32,
+    runs: &[TextRun],
+) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    font_size_bits.hash(&mut hasher);
+    wrap_width_bits.hash(&mut hasher);
+    letter_spacing_bits.hash(&mut hasher);
+    runs.len().hash(&mut hasher);
+    for run in runs {
+        hash_text_run(run, &mut hasher);
+    }
+    hasher.finish()
+}
+
+struct ShapedTextCacheEntry {
+    text: SharedString,
+    font_size_bits: u32,
+    wrap_width_bits: Option<u32>,
+    letter_spacing_bits: u32,
+    runs: Vec<TextRun>,
+    lines: Vec<WrappedLine>,
+    last_used: u64,
+}
+
+impl ShapedTextCacheEntry {
+    fn matches(
+        &self,
+        text: &str,
+        font_size_bits: u32,
+        wrap_width_bits: Option<u32>,
+        letter_spacing_bits: u32,
+        runs: &[TextRun],
+    ) -> bool {
+        self.font_size_bits == font_size_bits
+            && self.wrap_width_bits == wrap_width_bits
+            && self.letter_spacing_bits == letter_spacing_bits
+            && self.text.as_ref() == text
+            && self.runs.as_slice() == runs
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ShapedTextCache {
+    buckets: HashMap<u64, Vec<ShapedTextCacheEntry>>,
+    entry_count: usize,
+    tick: u64,
+}
+
+impl ShapedTextCache {
+    fn next_tick(&mut self) -> u64 {
+        self.tick = self.tick.wrapping_add(1);
+        self.tick
+    }
+
+    fn get(
+        &mut self,
+        hash: u64,
+        text: &str,
+        font_size_bits: u32,
+        wrap_width_bits: Option<u32>,
+        letter_spacing_bits: u32,
+        runs: &[TextRun],
+    ) -> Option<Vec<WrappedLine>> {
+        let tick = self.next_tick();
+        let bucket = self.buckets.get_mut(&hash)?;
+        for entry in bucket.iter_mut() {
+            if entry.matches(
+                text,
+                font_size_bits,
+                wrap_width_bits,
+                letter_spacing_bits,
+                runs,
+            ) {
+                entry.last_used = tick;
+                return Some(entry.lines.clone());
+            }
+        }
+        None
+    }
+
+    fn insert(
+        &mut self,
+        hash: u64,
+        text: SharedString,
+        font_size_bits: u32,
+        wrap_width_bits: Option<u32>,
+        letter_spacing_bits: u32,
+        runs: &[TextRun],
+        lines: Vec<WrappedLine>,
+    ) {
+        if self.entry_count >= SHAPED_TEXT_CACHE_CAPACITY {
+            self.evict_oldest_half();
+        }
+        let tick = self.next_tick();
+        let bucket = self.buckets.entry(hash).or_default();
+        if let Some(existing) = bucket.iter_mut().find(|entry| {
+            entry.matches(
+                text.as_ref(),
+                font_size_bits,
+                wrap_width_bits,
+                letter_spacing_bits,
+                runs,
+            )
+        }) {
+            existing.lines = lines;
+            existing.last_used = tick;
+            return;
+        }
+        bucket.push(ShapedTextCacheEntry {
+            text,
+            font_size_bits,
+            wrap_width_bits,
+            letter_spacing_bits,
+            runs: runs.to_vec(),
+            lines,
+            last_used: tick,
+        });
+        self.entry_count += 1;
+    }
+
+    fn evict_oldest_half(&mut self) {
+        let mut ticks: Vec<u64> = self
+            .buckets
+            .values()
+            .flat_map(|bucket| bucket.iter().map(|entry| entry.last_used))
+            .collect();
+        if ticks.is_empty() {
+            return;
+        }
+        let mid = ticks.len() / 2;
+        let (_, &mut cutoff, _) = ticks.select_nth_unstable(mid);
+        let mut remaining = 0usize;
+        self.buckets.retain(|_, bucket| {
+            bucket.retain(|entry| entry.last_used > cutoff);
+            remaining += bucket.len();
+            !bucket.is_empty()
+        });
+        self.entry_count = remaining;
+    }
+
+    fn get_or_shape(
+        &mut self,
+        window: &Window,
+        text: SharedString,
+        font_size: f32,
+        runs: &[TextRun],
+        wrap_width: Option<Pixels>,
+        letter_spacing: f32,
+    ) -> gpui::Result<Vec<WrappedLine>> {
+        let font_size_bits = font_size.to_bits();
+        let wrap_width_bits = wrap_width.map(|width| f32::from(width).to_bits());
+        let letter_spacing_bits = letter_spacing.to_bits();
+        let hash = hash_shaped_text_request(
+            text.as_ref(),
+            font_size_bits,
+            wrap_width_bits,
+            letter_spacing_bits,
+            runs,
+        );
+        if let Some(cached) = self.get(
+            hash,
+            text.as_ref(),
+            font_size_bits,
+            wrap_width_bits,
+            letter_spacing_bits,
+            runs,
+        ) {
+            return Ok(cached);
+        }
+        let mut wrapped_lines: Vec<WrappedLine> = window
+            .text_system()
+            .shape_text(text.clone(), px(font_size), runs, wrap_width, None)?
+            .into_vec();
+        if letter_spacing != 0.0 {
+            for wrapped in wrapped_lines.iter_mut() {
+                helpers::apply_letter_spacing(wrapped, letter_spacing);
+            }
+        }
+        self.insert(
+            hash,
+            text,
+            font_size_bits,
+            wrap_width_bits,
+            letter_spacing_bits,
+            runs,
+            wrapped_lines.clone(),
+        );
+        Ok(wrapped_lines)
+    }
+}
+
+struct TableLayoutCacheEntry {
+    table_start_line: usize,
+    table_end_line: usize,
+    layout: helpers::TableLayout,
+    last_used: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct TableLayoutCache {
+    entries: HashMap<u64, TableLayoutCacheEntry>,
+    tick: u64,
+}
+
+impl TableLayoutCache {
+    fn next_tick(&mut self) -> u64 {
+        self.tick = self.tick.wrapping_add(1);
+        self.tick
+    }
+
+    fn get_or_insert_with(
+        &mut self,
+        key_hash: u64,
+        table_start_line: usize,
+        table_end_line: usize,
+        build: impl FnOnce() -> helpers::TableLayout,
+    ) -> helpers::TableLayout {
+        let tick = self.next_tick();
+        if let Some(entry) = self.entries.get_mut(&key_hash)
+            && entry.table_start_line == table_start_line
+            && entry.table_end_line == table_end_line
+        {
+            entry.last_used = tick;
+            return entry.layout.clone();
+        }
+        if self.entries.len() >= TABLE_LAYOUT_CACHE_CAPACITY {
+            let mut ticks: Vec<u64> = self.entries.values().map(|e| e.last_used).collect();
+            let mid = ticks.len() / 2;
+            let (_, &mut cutoff, _) = ticks.select_nth_unstable(mid);
+            self.entries.retain(|_, entry| entry.last_used > cutoff);
+        }
+        let layout = build();
+        self.entries.insert(
+            key_hash,
+            TableLayoutCacheEntry {
+                table_start_line,
+                table_end_line,
+                layout: layout.clone(),
+                last_used: tick,
+            },
+        );
+        layout
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn hash_table_layout_key(
+    buffer: &Buffer,
+    decorations: &[crate::markdown::LineDecoration],
+    image_cache: &HashMap<String, Option<Arc<gpui::RenderImage>>>,
+    table_start_line: usize,
+    table_end_line: usize,
+    text_width: f32,
+    cell_padding_x: f32,
+    cell_padding_y: f32,
+    base_char_width: f32,
+    line_height: f32,
+    body_space_width: f32,
+    task_prefix_columns: usize,
+    task_source_indent_step_chars: usize,
+    border_track_width: f32,
+    body_font: &Font,
+    body_cjk_font: &Font,
+    monospace_font: &Font,
+    heading_font: &Font,
+    heading_cjk_font: &Font,
+    italic_font: &Font,
+    italic_cjk_font: &Font,
+    font_size: f32,
+    letter_spacing: f32,
+    superscript_scale_factor: f32,
+    subscript_scale_factor: f32,
+    list_marker_text_color: Hsla,
+    heading_marker_text_color: Hsla,
+    table_syntax_focus: &helpers::TableCellSyntaxFocus,
+) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    table_start_line.hash(&mut hasher);
+    table_end_line.hash(&mut hasher);
+    text_width.to_bits().hash(&mut hasher);
+    cell_padding_x.to_bits().hash(&mut hasher);
+    cell_padding_y.to_bits().hash(&mut hasher);
+    base_char_width.to_bits().hash(&mut hasher);
+    line_height.to_bits().hash(&mut hasher);
+    body_space_width.to_bits().hash(&mut hasher);
+    task_prefix_columns.hash(&mut hasher);
+    task_source_indent_step_chars.hash(&mut hasher);
+    border_track_width.to_bits().hash(&mut hasher);
+    font_size.to_bits().hash(&mut hasher);
+    letter_spacing.to_bits().hash(&mut hasher);
+    superscript_scale_factor.to_bits().hash(&mut hasher);
+    subscript_scale_factor.to_bits().hash(&mut hasher);
+    hash_hsla(list_marker_text_color, &mut hasher);
+    hash_hsla(heading_marker_text_color, &mut hasher);
+    table_syntax_focus.selections.hash(&mut hasher);
+    table_syntax_focus.marked_ranges.hash(&mut hasher);
+    table_syntax_focus.search_reveal_range.hash(&mut hasher);
+    table_syntax_focus.dragging.hash(&mut hasher);
+    table_syntax_focus.suppress_empty_caret.hash(&mut hasher);
+    for font in [
+        body_font,
+        body_cjk_font,
+        monospace_font,
+        heading_font,
+        heading_cjk_font,
+        italic_font,
+        italic_cjk_font,
+    ] {
+        font.family.hash(&mut hasher);
+        font.weight.0.to_bits().hash(&mut hasher);
+    }
+    let end = table_end_line.min(buffer.line_count());
+    for line_idx in table_start_line..end {
+        let line_content = buffer.line_content(line_idx);
+        line_content.hash(&mut hasher);
+        if let Some(decoration) = decorations.get(line_idx) {
+            decoration.inline_math_spans.len().hash(&mut hasher);
+            for span in &decoration.inline_math_spans {
+                span.start.hash(&mut hasher);
+                span.end.hash(&mut hasher);
+                if let Some(source) = line_content.get(span.clone()) {
+                    let cache_key = helpers::inline_math_cache_key(source);
+                    if let Some(Some(img)) = image_cache.get(&cache_key) {
+                        let size = img.size(0);
+                        1u8.hash(&mut hasher);
+                        size.width.0.hash(&mut hasher);
+                        size.height.0.hash(&mut hasher);
+                    } else {
+                        0u8.hash(&mut hasher);
+                    }
+                }
+            }
+        }
+    }
+    hasher.finish()
+}
+
+#[cfg(test)]
+mod scroll_cache_tests {
+    use super::*;
+
+    fn sample_run(len: usize, color: Hsla) -> TextRun {
+        TextRun {
+            len,
+            font: gpui::font("Inter"),
+            color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        }
+    }
+
+    #[test]
+    fn shaped_text_cache_distinguishes_runs_and_evicts_bounded() {
+        let mut cache = ShapedTextCache::default();
+        let text: SharedString = "hello".into();
+        let runs_a = vec![sample_run(5, gpui::hsla(0.1, 0.5, 0.5, 1.0))];
+        let runs_b = vec![sample_run(5, gpui::hsla(0.2, 0.5, 0.5, 1.0))];
+        let hash_a = hash_shaped_text_request(
+            &text,
+            14.0f32.to_bits(),
+            Some(200.0f32.to_bits()),
+            0,
+            &runs_a,
+        );
+        let hash_b = hash_shaped_text_request(
+            &text,
+            14.0f32.to_bits(),
+            Some(200.0f32.to_bits()),
+            0,
+            &runs_b,
+        );
+
+        cache.insert(
+            hash_a,
+            text.clone(),
+            14.0f32.to_bits(),
+            Some(200.0f32.to_bits()),
+            0,
+            &runs_a,
+            vec![WrappedLine::default()],
+        );
+        assert!(
+            cache
+                .get(
+                    hash_a,
+                    &text,
+                    14.0f32.to_bits(),
+                    Some(200.0f32.to_bits()),
+                    0,
+                    &runs_a
+                )
+                .is_some()
+        );
+        assert!(
+            cache
+                .get(
+                    hash_b,
+                    &text,
+                    14.0f32.to_bits(),
+                    Some(200.0f32.to_bits()),
+                    0,
+                    &runs_b
+                )
+                .is_none()
+        );
+        assert!(
+            cache
+                .get(
+                    hash_a,
+                    &text,
+                    14.0f32.to_bits(),
+                    Some(300.0f32.to_bits()),
+                    0,
+                    &runs_a
+                )
+                .is_none()
+        );
+
+        for idx in 0..=SHAPED_TEXT_CACHE_CAPACITY + 10 {
+            let line: SharedString = format!("line-{idx}").into();
+            let runs = vec![sample_run(line.len(), gpui::hsla(0.1, 0.5, 0.5, 1.0))];
+            let hash = hash_shaped_text_request(&line, 14.0f32.to_bits(), None, 0, &runs);
+            cache.insert(hash, line, 14.0f32.to_bits(), None, 0, &runs, vec![]);
+        }
+        assert!(cache.entry_count <= SHAPED_TEXT_CACHE_CAPACITY);
+    }
+
+    #[test]
+    fn table_layout_cache_reuses_matching_entries_and_bounds_size() {
+        let mut cache = TableLayoutCache::default();
+        let builds = std::cell::Cell::new(0usize);
+        let sample_layout = || {
+            builds.set(builds.get() + 1);
+            helpers::TableLayout {
+                total_width: 300.0,
+                total_height: 80.0,
+                row_heights: vec![40.0, 40.0],
+                cells: vec![],
+                visual_row_count: 2,
+                col_count: 2,
+                handle_size: 12.0,
+                cell_padding_x: 8.0,
+                cell_padding_y: 4.8,
+                visual_row_to_line: vec![0, 2],
+                is_header: vec![true, false],
+                is_front_matter: false,
+            }
+        };
+
+        let first = cache.get_or_insert_with(42, 0, 3, sample_layout);
+        let second = cache.get_or_insert_with(42, 0, 3, sample_layout);
+        assert_eq!(builds.get(), 1);
+        assert_eq!(first.total_height, second.total_height);
+
+        let _different = cache.get_or_insert_with(99, 0, 3, sample_layout);
+        assert_eq!(builds.get(), 2);
+
+        for key in 100..(100 + TABLE_LAYOUT_CACHE_CAPACITY as u64 + 10) {
+            let _ = cache.get_or_insert_with(key, 0, 3, sample_layout);
+        }
+        assert!(cache.entries.len() <= TABLE_LAYOUT_CACHE_CAPACITY);
+    }
+}
+
 struct LineDiffGutterContext<'a> {
     editor_left: f32,
     editor_width: f32,
@@ -3427,12 +3950,13 @@ fn push_unordered_list_marker_paint(
         strikethrough: None,
     };
     marker_run.font.weight = editor.styles.editor.editor_list_marker_font_weight;
-    if let Ok(mut marker_wrapped_lines) = window.text_system().shape_text(
+    if let Ok(mut marker_wrapped_lines) = editor.shaped_text_cache.borrow_mut().get_or_shape(
+        window,
         marker_text.into(),
-        px(marker_font_size),
+        marker_font_size,
         &[marker_run],
         None,
-        None,
+        0.0,
     ) && let Some(marker_wrapped) = marker_wrapped_lines.pop()
     {
         // The `>` prefix of a quoted list is concealed, so the marker's source
@@ -6742,12 +7266,13 @@ impl EditorElement {
                 underline: None,
                 strikethrough: None,
             };
-            if let Ok(test_lines) = window.text_system().shape_text(
+            if let Ok(test_lines) = editor.shaped_text_cache.borrow_mut().get_or_shape(
+                window,
                 "x".into(),
-                px(editor.base_font_size()),
+                editor.base_font_size(),
                 &[test_run],
                 None,
-                None,
+                0.0,
             ) {
                 test_lines
                     .first()
@@ -6793,12 +7318,13 @@ impl EditorElement {
                 underline: None,
                 strikethrough: None,
             };
-            if let Ok(test_lines) = window.text_system().shape_text(
+            if let Ok(test_lines) = editor.shaped_text_cache.borrow_mut().get_or_shape(
+                window,
                 " ".into(),
-                px(editor.base_font_size()),
+                editor.base_font_size(),
                 &[test_run],
                 None,
-                None,
+                0.0,
             ) {
                 test_lines
                     .first()
@@ -7082,7 +7608,11 @@ impl EditorElement {
                 }
             }
 
-            let decoration = decorations.get(line_idx).cloned().unwrap_or_default();
+            let decoration = if editor.active_tab_is_non_markdown_text() {
+                LineDecoration::default()
+            } else {
+                decorations.get(line_idx).cloned().unwrap_or_default()
+            };
             let block_type = &decoration.block_type;
             let font_size = editor.font_size_for_block(block_type);
             let line_height = editor.line_height_for_block(block_type);
@@ -7100,9 +7630,10 @@ impl EditorElement {
                     underline: None,
                     strikethrough: None,
                 };
-                let wrapped_line = window
-                    .text_system()
-                    .shape_text(" ".into(), px(font_size), &[blank_run], None, None)
+                let wrapped_line = editor
+                    .shaped_text_cache
+                    .borrow_mut()
+                    .get_or_shape(window, " ".into(), font_size, &[blank_run], None, 0.0)
                     .ok()
                     .and_then(|ls| ls.into_iter().next());
                 display_info_updates.push((
@@ -7359,9 +7890,10 @@ impl EditorElement {
                     underline: None,
                     strikethrough: None,
                 };
-                let wrapped_line = window
-                    .text_system()
-                    .shape_text(" ".into(), px(font_size), &[blank_run], None, None)
+                let wrapped_line = editor
+                    .shaped_text_cache
+                    .borrow_mut()
+                    .get_or_shape(window, " ".into(), font_size, &[blank_run], None, 0.0)
                     .ok()
                     .and_then(|lines| lines.into_iter().next());
                 display_info_updates.push((
@@ -8279,9 +8811,10 @@ impl EditorElement {
                     underline: None,
                     strikethrough: None,
                 };
-                let wrapped_line = window
-                    .text_system()
-                    .shape_text(" ".into(), px(font_size), &[blank_run], None, None)
+                let wrapped_line = editor
+                    .shaped_text_cache
+                    .borrow_mut()
+                    .get_or_shape(window, " ".into(), font_size, &[blank_run], None, 0.0)
                     .ok()
                     .and_then(|lines| lines.into_iter().next());
                 display_info_updates.push((
@@ -8528,9 +9061,10 @@ impl EditorElement {
                 } else {
                     prefix_text.to_string().into()
                 };
-                window
-                    .text_system()
-                    .shape_text(prefix_shared, px(font_size), &prefix_runs, None, None)
+                editor
+                    .shaped_text_cache
+                    .borrow_mut()
+                    .get_or_shape(window, prefix_shared, font_size, &prefix_runs, None, 0.0)
                     .ok()
                     .and_then(|lines| lines.into_iter().next())
                     .map(|line| f32::from(line.width()))
@@ -8674,23 +9208,18 @@ impl EditorElement {
                 ))
             };
 
-            let Ok(mut wrapped_lines) = window.text_system().shape_text(
+            let Ok(mut wrapped_lines) = editor.shaped_text_cache.borrow_mut().get_or_shape(
+                window,
                 display_shared,
-                px(font_size),
+                font_size,
                 &runs,
                 wrap_width_param,
-                None,
+                letter_spacing,
             ) else {
                 display_info_updates.push((line_idx, None));
                 y += estimated_total_line_height;
                 continue;
             };
-
-            if letter_spacing != 0.0 {
-                for w in wrapped_lines.iter_mut() {
-                    helpers::apply_letter_spacing(w, letter_spacing);
-                }
-            }
 
             for wrapped in &mut wrapped_lines {
                 helpers::keep_inline_math_placeholders_unwrapped(
@@ -8871,28 +9400,32 @@ impl EditorElement {
                             .entry(ti.table_start_line)
                             .or_insert_with(|| {
                                 let table_styles = &editor.styles.table;
-                                build_precise_table_layout(
-                                    window,
+                                let cell_padding_x =
+                                    editor.scaled(table_styles.table_cell_padding_px);
+                                let cell_padding_y = cell_padding_x * 0.6;
+                                let task_prefix_columns =
+                                    super::table_cell_render::task_prefix_columns(
+                                        base_char_width + letter_spacing,
+                                        checkbox_size_px + letter_spacing.max(0.0),
+                                        checkbox_text_gap_px,
+                                    );
+                                let border_track_width = editor
+                                    .scaled(editor.styles.self_drawn.table_border_track_width_px);
+                                let key_hash = hash_table_layout_key(
                                     buffer,
                                     &decorations,
                                     image_cache,
                                     ti.table_start_line,
                                     ti.table_end_line,
                                     text_width,
-                                    editor.scaled(table_styles.table_cell_padding_px),
-                                    editor.scaled(table_styles.table_cell_padding_px) * 0.6,
+                                    cell_padding_x,
+                                    cell_padding_y,
                                     base_char_width,
                                     line_height,
                                     body_space_width,
-                                    super::table_cell_render::task_prefix_columns(
-                                        base_char_width + letter_spacing,
-                                        checkbox_size_px + letter_spacing.max(0.0),
-                                        checkbox_text_gap_px,
-                                    ),
+                                    task_prefix_columns,
                                     task_source_indent_step_chars,
-                                    editor.scaled(
-                                        editor.styles.self_drawn.table_border_track_width_px,
-                                    ),
+                                    border_track_width,
                                     &body_font,
                                     &body_cjk_font,
                                     &monospace_font,
@@ -8904,11 +9437,49 @@ impl EditorElement {
                                     letter_spacing,
                                     editor.styles.editor.editor_superscript_scale_factor,
                                     editor.styles.editor.editor_subscript_scale_factor,
-                                    theme,
                                     editor.styles.editor.editor_list_marker_text_color,
-                                    editor.styles.editor.editor_list_marker_font_weight,
                                     editor.styles.editor.editor_heading_marker_text_color,
                                     &table_syntax_focus,
+                                );
+                                editor.table_layout_cache.borrow_mut().get_or_insert_with(
+                                    key_hash,
+                                    ti.table_start_line,
+                                    ti.table_end_line,
+                                    || {
+                                        build_precise_table_layout(
+                                            window,
+                                            buffer,
+                                            &decorations,
+                                            image_cache,
+                                            ti.table_start_line,
+                                            ti.table_end_line,
+                                            text_width,
+                                            cell_padding_x,
+                                            cell_padding_y,
+                                            base_char_width,
+                                            line_height,
+                                            body_space_width,
+                                            task_prefix_columns,
+                                            task_source_indent_step_chars,
+                                            border_track_width,
+                                            &body_font,
+                                            &body_cjk_font,
+                                            &monospace_font,
+                                            &heading_font,
+                                            &heading_cjk_font,
+                                            &italic_font,
+                                            &italic_cjk_font,
+                                            font_size,
+                                            letter_spacing,
+                                            editor.styles.editor.editor_superscript_scale_factor,
+                                            editor.styles.editor.editor_subscript_scale_factor,
+                                            theme,
+                                            editor.styles.editor.editor_list_marker_text_color,
+                                            editor.styles.editor.editor_list_marker_font_weight,
+                                            editor.styles.editor.editor_heading_marker_text_color,
+                                            &table_syntax_focus,
+                                        )
+                                    },
                                 )
                             })
                             .clone();
@@ -9437,13 +10008,21 @@ impl EditorElement {
                     } else {
                         seg_text.to_string().into()
                     };
-                    if let Ok(seg_wrapped_lines) = window.text_system().shape_text(
-                        seg_shared,
-                        px(font_size),
-                        &seg_runs,
-                        None,
-                        None,
-                    ) {
+                    let seg_letter_spacing = if metadata_indent.is_some() {
+                        0.0
+                    } else {
+                        letter_spacing
+                    };
+                    if let Ok(seg_wrapped_lines) =
+                        editor.shaped_text_cache.borrow_mut().get_or_shape(
+                            window,
+                            seg_shared,
+                            font_size,
+                            &seg_runs,
+                            None,
+                            seg_letter_spacing,
+                        )
+                    {
                         if let Some(mut seg_wrapped) = seg_wrapped_lines.into_iter().next() {
                             if metadata_indent.is_some() {
                                 super::front_matter_layout::copy_segment_geometry(
@@ -9451,8 +10030,6 @@ impl EditorElement {
                                     wrapped,
                                     segment_range.clone(),
                                 );
-                            } else if letter_spacing != 0.0 {
-                                helpers::apply_letter_spacing(&mut seg_wrapped, letter_spacing);
                             }
                             helpers::keep_inline_math_placeholders_unwrapped(
                                 &mut seg_wrapped,
@@ -9702,8 +10279,16 @@ impl EditorElement {
                         let layout = table_layout_cache
                             .entry(ti.table_start_line)
                             .or_insert_with(|| {
-                                build_precise_table_layout(
-                                    window,
+                                let cell_padding_y = table_cell_padding_px * 0.6;
+                                let task_prefix_columns =
+                                    super::table_cell_render::task_prefix_columns(
+                                        base_char_width + letter_spacing,
+                                        checkbox_size_px + letter_spacing.max(0.0),
+                                        checkbox_text_gap_px,
+                                    );
+                                let border_track_width = editor
+                                    .scaled(editor.styles.self_drawn.table_border_track_width_px);
+                                let key_hash = hash_table_layout_key(
                                     buffer,
                                     &decorations,
                                     image_cache,
@@ -9711,19 +10296,13 @@ impl EditorElement {
                                     ti.table_end_line,
                                     text_width,
                                     table_cell_padding_px,
-                                    table_cell_padding_px * 0.6,
+                                    cell_padding_y,
                                     base_char_width,
                                     line_height,
                                     body_space_width,
-                                    super::table_cell_render::task_prefix_columns(
-                                        base_char_width + letter_spacing,
-                                        checkbox_size_px + letter_spacing.max(0.0),
-                                        checkbox_text_gap_px,
-                                    ),
+                                    task_prefix_columns,
                                     task_source_indent_step_chars,
-                                    editor.scaled(
-                                        editor.styles.self_drawn.table_border_track_width_px,
-                                    ),
+                                    border_track_width,
                                     &body_font,
                                     &body_cjk_font,
                                     &monospace_font,
@@ -9735,11 +10314,49 @@ impl EditorElement {
                                     letter_spacing,
                                     editor.styles.editor.editor_superscript_scale_factor,
                                     editor.styles.editor.editor_subscript_scale_factor,
-                                    theme,
                                     editor.styles.editor.editor_list_marker_text_color,
-                                    editor.styles.editor.editor_list_marker_font_weight,
                                     editor.styles.editor.editor_heading_marker_text_color,
                                     &table_syntax_focus,
+                                );
+                                editor.table_layout_cache.borrow_mut().get_or_insert_with(
+                                    key_hash,
+                                    ti.table_start_line,
+                                    ti.table_end_line,
+                                    || {
+                                        build_precise_table_layout(
+                                            window,
+                                            buffer,
+                                            &decorations,
+                                            image_cache,
+                                            ti.table_start_line,
+                                            ti.table_end_line,
+                                            text_width,
+                                            table_cell_padding_px,
+                                            cell_padding_y,
+                                            base_char_width,
+                                            line_height,
+                                            body_space_width,
+                                            task_prefix_columns,
+                                            task_source_indent_step_chars,
+                                            border_track_width,
+                                            &body_font,
+                                            &body_cjk_font,
+                                            &monospace_font,
+                                            &heading_font,
+                                            &heading_cjk_font,
+                                            &italic_font,
+                                            &italic_cjk_font,
+                                            font_size,
+                                            letter_spacing,
+                                            editor.styles.editor.editor_superscript_scale_factor,
+                                            editor.styles.editor.editor_subscript_scale_factor,
+                                            theme,
+                                            editor.styles.editor.editor_list_marker_text_color,
+                                            editor.styles.editor.editor_list_marker_font_weight,
+                                            editor.styles.editor.editor_heading_marker_text_color,
+                                            &table_syntax_focus,
+                                        )
+                                    },
                                 )
                             })
                             .clone();
@@ -10309,13 +10926,16 @@ impl EditorElement {
                                                             underline: None,
                                                             strikethrough: None,
                                                         };
-                                                        if let Ok(mut markers) =
-                                                            window.text_system().shape_text(
+                                                        if let Ok(mut markers) = editor
+                                                            .shaped_text_cache
+                                                            .borrow_mut()
+                                                            .get_or_shape(
+                                                                window,
                                                                 marker_text.to_owned().into(),
-                                                                px(font_size),
+                                                                font_size,
                                                                 &[run],
                                                                 None,
-                                                                None,
+                                                                letter_spacing,
                                                             )
                                                             && let Some(mut marker) = markers.pop()
                                                             && let Some(position) = shaped
@@ -10324,10 +10944,6 @@ impl EditorElement {
                                                                     px(line_height),
                                                                 )
                                                         {
-                                                            helpers::apply_letter_spacing(
-                                                                &mut marker,
-                                                                letter_spacing,
-                                                            );
                                                             marker.set_row_heights(vec![
                                                                 shaped
                                                                     .row_height(0, px(line_height)),
@@ -14717,19 +15333,56 @@ impl Element for EditorElement {
                     .is_some_and(|pane| editor.minimap_width(f32::from(pane.size.width)) > 0.0)
             {
                 let started = Instant::now();
-                let snapshot = state.minimap_snapshot(
-                    editor.minimap_snapshot_bounds(bounds),
-                    editor.styles.editor.editor_bg,
-                    editor.theme.border_decorative,
-                    !editor.editor_uses_code_gutter(),
-                    editor.minimap_snapshot_limit(),
-                );
-                editor.publish_minimap_snapshot(snapshot);
+                let snapshot_bounds = editor.minimap_snapshot_bounds(bounds);
+                let include_gutter = !editor.editor_uses_code_gutter();
+                let limit = editor.minimap_snapshot_limit();
+                let signature = {
+                    use std::hash::{Hash as _, Hasher as _};
+                    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                    editor.active_tab_id.hash(&mut hasher);
+                    editor.buffer.text().len().hash(&mut hasher);
+                    editor.buffer.line_count().hash(&mut hasher);
+                    editor.decorations.len().hash(&mut hasher);
+                    state.painted_scroll_offset.to_bits().hash(&mut hasher);
+                    state.painted_viewport_top.to_bits().hash(&mut hasher);
+                    f32::from(snapshot_bounds.origin.x)
+                        .to_bits()
+                        .hash(&mut hasher);
+                    f32::from(snapshot_bounds.origin.y)
+                        .to_bits()
+                        .hash(&mut hasher);
+                    f32::from(snapshot_bounds.size.width)
+                        .to_bits()
+                        .hash(&mut hasher);
+                    f32::from(snapshot_bounds.size.height)
+                        .to_bits()
+                        .hash(&mut hasher);
+                    hash_hsla(editor.styles.editor.editor_bg, &mut hasher);
+                    hash_hsla(editor.theme.border_decorative, &mut hasher);
+                    include_gutter.hash(&mut hasher);
+                    limit.hash(&mut hasher);
+                    state.quote_block_bgs.len().hash(&mut hasher);
+                    state.code_block_bgs.len().hash(&mut hasher);
+                    state.table_bgs.len().hash(&mut hasher);
+                    hasher.finish()
+                };
+                if editor.last_minimap_snapshot_signature.get() != Some(signature) {
+                    let snapshot = state.minimap_snapshot(
+                        snapshot_bounds,
+                        editor.styles.editor.editor_bg,
+                        editor.theme.border_decorative,
+                        include_gutter,
+                        limit,
+                    );
+                    editor.publish_minimap_snapshot(snapshot);
+                    editor.last_minimap_snapshot_signature.set(Some(signature));
+                }
                 if let Some(bench) = editor.large_document_frame_bench.as_mut() {
                     bench.minimap_frame_times.push(started.elapsed());
                 }
             } else {
                 editor.minimap_state.clear_snapshot();
+                editor.last_minimap_snapshot_signature.set(None);
             }
             if pane_swapped {
                 editor.end_pane_swap(self.pane_id);

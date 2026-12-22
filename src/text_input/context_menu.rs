@@ -1,11 +1,53 @@
 use std::collections::HashMap;
 
 use gpui::{
-    AnyElement, App, Context, Entity, Global, Pixels, Point, Render, WeakEntity, Window, WindowId,
-    anchored, deferred, div, prelude::*,
+    AnyElement, App, Context, Entity, Global, KeystrokeEvent, Pixels, Point, Render, WeakEntity,
+    Window, WindowId, anchored, deferred, div, prelude::*,
 };
 
 use super::TextInput;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum MenuItem {
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+}
+
+impl MenuItem {
+    const ALL: [Self; 4] = [Self::Cut, Self::Copy, Self::Paste, Self::SelectAll];
+
+    pub(super) fn enabled(self, input: &TextInput, cx: &App) -> bool {
+        match self {
+            Self::Cut | Self::Copy => input.has_selection(),
+            Self::Paste => cx
+                .read_from_clipboard()
+                .and_then(|item| item.text())
+                .is_some_and(|text| !text.is_empty()),
+            Self::SelectAll => !input.text.is_empty(),
+        }
+    }
+
+    pub(super) fn activate(
+        self,
+        input: &mut TextInput,
+        window: &mut Window,
+        cx: &mut Context<TextInput>,
+    ) {
+        if !self.enabled(input, cx) {
+            return;
+        }
+        dismiss(window, cx);
+        input.focus_handle.focus(window);
+        match self {
+            Self::Cut => input.on_cut(&super::TextInputCut, window, cx),
+            Self::Copy => input.on_copy(&super::TextInputCopy, window, cx),
+            Self::Paste => input.on_paste(&super::TextInputPaste, window, cx),
+            Self::SelectAll => input.on_select_all(&super::TextInputSelectAll, window, cx),
+        }
+    }
+}
 
 pub(super) fn release_input(id: gpui::EntityId, cx: &mut App) {
     let Some(menus) = cx.try_global::<InputContextMenus>() else {
@@ -29,6 +71,79 @@ impl Global for InputContextMenus {}
 struct InputContextMenu {
     input: WeakEntity<TextInput>,
     position: Point<Pixels>,
+    selected: Option<MenuItem>,
+}
+
+fn intercept_menu_key(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
+    let id = window.window_handle().window_id();
+    let Some(menu) = cx
+        .try_global::<InputContextMenus>()
+        .and_then(|menus| menus.0.get(&id))
+        .cloned()
+    else {
+        return;
+    };
+    let Some(input) = menu.read(cx).input.upgrade() else {
+        dismiss(window, cx);
+        return;
+    };
+    if !input.read(cx).focus_handle.is_focused(window) {
+        dismiss(window, cx);
+        return;
+    }
+    window.suppress_key_release(&event.keystroke);
+    if event.keystroke.modifiers.modified() {
+        if event.keystroke.key == "tab"
+            && event.keystroke.modifiers
+                == (gpui::Modifiers {
+                    shift: true,
+                    ..Default::default()
+                })
+        {
+            dismiss(window, cx);
+        }
+        cx.stop_propagation();
+        window.prevent_default();
+        return;
+    }
+
+    cx.stop_propagation();
+    window.prevent_default();
+    match event.keystroke.key.as_str() {
+        "escape" | "tab" => {
+            dismiss(window, cx);
+        }
+        "up" | "down" | "home" | "end" => {
+            let indices: Vec<_> = MenuItem::ALL
+                .iter()
+                .enumerate()
+                .filter_map(|(index, item)| item.enabled(input.read(cx), cx).then_some(index))
+                .collect();
+            let direction = match event.keystroke.key.as_str() {
+                "up" => crate::ui::interaction::MenuMove::Previous,
+                "down" => crate::ui::interaction::MenuMove::Next,
+                "home" => crate::ui::interaction::MenuMove::First,
+                _ => crate::ui::interaction::MenuMove::Last,
+            };
+            menu.update(cx, |menu, cx| {
+                let current = menu.selected.and_then(|item| {
+                    MenuItem::ALL
+                        .iter()
+                        .position(|candidate| *candidate == item)
+                });
+                menu.selected =
+                    crate::ui::interaction::menu_selection(&indices, current, direction)
+                        .map(|index| MenuItem::ALL[index]);
+                cx.notify();
+            });
+        }
+        "enter" | "space" => {
+            if let Some(item) = menu.read(cx).selected {
+                input.update(cx, |input, cx| item.activate(input, window, cx));
+            }
+        }
+        _ => {}
+    }
 }
 
 pub(super) fn open(
@@ -39,6 +154,7 @@ pub(super) fn open(
 ) {
     if cx.try_global::<InputContextMenus>().is_none() {
         cx.set_global(InputContextMenus::default());
+        cx.intercept_keystrokes(intercept_menu_key).detach();
         cx.on_window_closed(|cx| {
             let live: Vec<_> = cx
                 .windows()
@@ -51,7 +167,11 @@ pub(super) fn open(
         })
         .detach();
     }
-    let menu = cx.new(|_| InputContextMenu { input, position });
+    let menu = cx.new(|_| InputContextMenu {
+        input,
+        position,
+        selected: None,
+    });
     let retired: Vec<_> = cx
         .global::<InputContextMenus>()
         .0
@@ -83,6 +203,24 @@ pub(crate) fn dismiss(window: &mut Window, cx: &mut App) -> bool {
     removed
 }
 
+pub(super) fn select(input_id: gpui::EntityId, item: MenuItem, window: &Window, cx: &mut App) {
+    let Some(menu) = cx
+        .try_global::<InputContextMenus>()
+        .and_then(|menus| menus.0.get(&window.window_handle().window_id()))
+        .cloned()
+    else {
+        return;
+    };
+    if menu.read(cx).input.entity_id() == input_id {
+        menu.update(cx, |menu, cx| {
+            if menu.selected != Some(item) {
+                menu.selected = Some(item);
+                cx.notify();
+            }
+        });
+    }
+}
+
 // Keep this at the window root: picker inputs already live in deferred overlays.
 pub(crate) fn render_input_context_menu(window: &Window, cx: &mut App) -> Option<AnyElement> {
     let id = window.window_handle().window_id();
@@ -105,7 +243,9 @@ impl Render for InputContextMenu {
             return div().into_any_element();
         };
         let menu = input.update(cx, |input, cx| {
-            input.render_context_menu(cx).into_any_element()
+            input
+                .render_context_menu(self.selected, cx)
+                .into_any_element()
         });
         anchored()
             .position(self.position)
@@ -132,6 +272,7 @@ mod tests {
     use super::*;
     use crate::style::{InputRole, Styles};
     use gpui::{ClipboardItem, MouseButton, MouseDownEvent, point, px};
+    use std::{cell::Cell, rc::Rc};
 
     struct Harness {
         input: Entity<TextInput>,
@@ -153,6 +294,127 @@ mod tests {
                     this.child(menu)
                 })
         }
+    }
+
+    struct CaptureHarness {
+        input: Entity<TextInput>,
+        captured: Rc<Cell<usize>>,
+    }
+
+    impl Render for CaptureHarness {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let captured = self.captured.clone();
+            div()
+                .size_full()
+                .capture_key_down(move |_, _, _| captured.set(captured.get() + 1))
+                .child(self.input.clone())
+                .when_some(render_input_context_menu(window, cx), |this, menu| {
+                    this.child(menu)
+                })
+        }
+    }
+
+    #[gpui::test]
+    fn menu_keys_do_not_reach_ancestor_capture_handlers(cx: &mut gpui::TestAppContext) {
+        let captured = Rc::new(Cell::new(0));
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let theme = crate::theme::ThemeKind::OneDark.build();
+            let styles = Styles::from_theme(&theme, &theme).input_styles(InputRole::Search, 1.0);
+            CaptureHarness {
+                input: cx.new(|cx| TextInput::new(styles, "", cx)),
+                captured: captured.clone(),
+            }
+        });
+        cx.run_until_parked();
+        let position =
+            cx.update(|_, cx| root.read(cx).input.read(cx).last_bounds.unwrap().center());
+        cx.simulate_event(MouseDownEvent {
+            position,
+            button: MouseButton::Right,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("secondary-f");
+        cx.run_until_parked();
+        cx.update(|window, cx| assert!(render_input_context_menu(window, cx).is_some()));
+        cx.simulate_keystrokes("down shift-tab");
+        cx.run_until_parked();
+        assert_eq!(captured.get(), 0);
+        cx.simulate_keystrokes("down");
+        assert_eq!(captured.get(), 1);
+    }
+
+    #[gpui::test]
+    fn input_menu_keyboard_selects_enabled_items_and_preserves_input_focus(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let input = cx.update(|cx| {
+            cx.new(|cx| {
+                let theme = crate::theme::ThemeKind::OneDark.build();
+                let styles =
+                    Styles::from_theme(&theme, &theme).input_styles(InputRole::Search, 1.0);
+                let mut input = TextInput::new(styles, "", cx);
+                input.set_text("hello", cx);
+                input.set_selection(0, 5, cx);
+                input
+            })
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Harness {
+            input: input.clone(),
+        });
+        cx.run_until_parked();
+        let position = cx.update(|_, cx| input.read(cx).last_bounds.unwrap().center());
+        cx.simulate_event(MouseDownEvent {
+            position,
+            button: MouseButton::Right,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down down enter");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|item| item.text()),
+                Some("hello".into())
+            );
+            assert_eq!(input.read(cx).text(), "hello");
+            assert!(input.read(cx).focus_handle.is_focused(window));
+            assert!(render_input_context_menu(window, cx).is_none());
+            input.update(cx, |input, cx| input.set_text("", cx));
+        });
+        cx.simulate_event(MouseDownEvent {
+            position,
+            button: MouseButton::Right,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert_eq!(input.read(cx).text(), "hello");
+            assert!(input.read(cx).focus_handle.is_focused(window));
+            assert!(render_input_context_menu(window, cx).is_none());
+            input.update(cx, |input, cx| input.set_text("", cx));
+            cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+        });
+        cx.simulate_event(MouseDownEvent {
+            position,
+            button: MouseButton::Right,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down enter x");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert_eq!(input.read(cx).text(), "");
+            assert!(render_input_context_menu(window, cx).is_some());
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(render_input_context_menu(window, cx).is_none());
+            assert!(input.read(cx).focus_handle.is_focused(window));
+        });
     }
 
     #[gpui::test]

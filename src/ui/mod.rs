@@ -709,8 +709,12 @@ mod tests {
         assert_eq!(control.style().size.height, Some(px(41.0).into()));
         let mut row = super::list::list_item(changed.search_menu_item(), Default::default(), 2.0);
         assert_eq!(row.style().size.height, Some(px(74.0).into()));
-        let mut input =
-            super::input::input_shell(&changed.input_styles(InputRole::Picker, 2.0), false, 74.0);
+        let mut input = super::input::input_shell(
+            &changed.input_styles(InputRole::Picker, 2.0),
+            false,
+            false,
+            74.0,
+        );
         assert_eq!(input.style().size.height, Some(px(74.0).into()));
         assert_eq!(
             changed
@@ -782,7 +786,10 @@ mod tests {
                 assert_eq!(filter.text_input_focus_bg, gpui::transparent_black());
                 assert!(filter.text_input_hover_bg.is_none());
                 assert_eq!(filter.text_input_border_width_px, 0.0);
-                assert_eq!(filter.text_input_focus_ring.width_px, 0.0);
+                assert_eq!(
+                    filter.text_input_focus_ring.width_px,
+                    styles.text_input.text_input_focus_ring.width_px * 1.5
+                );
                 assert_eq!(
                     filter.text_input_focus_placeholder_color,
                     Some(styles.sidebar.sidebar_filter_muted_color)
@@ -930,7 +937,7 @@ mod application_tests {
         spec.focus_ring_width_px = 2.0;
         spec.focus_ring_offset_px = 3.0;
         let style = spec.button(&theme, ButtonVariant::Outline, ButtonSize::Default);
-        let layers = style.ring.shadows(2.0, false);
+        let layers = style.ring.shadows(2.0);
         assert_eq!(layers.len(), 2);
         assert_eq!(layers[0].spread_radius, px(10.0));
         assert_eq!(layers[1].spread_radius, px(6.0));
@@ -945,6 +952,69 @@ mod application_tests {
             2.0,
         );
         assert_eq!(control.style().box_shadow, Some(layers));
+    }
+
+    #[test]
+    fn focused_controls_and_inputs_have_an_outer_blue_ring() {
+        let expected = gpui::Hsla::from(gpui::rgb(0x1683ff));
+        for kind in ThemeKind::light_themes()
+            .iter()
+            .chain(ThemeKind::dark_themes())
+        {
+            let theme = kind.build();
+            let styles = Styles::from_theme(&theme, &theme);
+            let mut button = super::button::button(
+                "focus-ring",
+                styles.dialog_button(theme.bg_primary, theme.text_primary, theme.bg_elevated),
+                ControlState {
+                    focus_visible: true,
+                    ..Default::default()
+                },
+                1.0,
+            );
+            let button_ring = button.style().box_shadow.clone().unwrap();
+            assert_eq!(button_ring[0].color, expected);
+            assert!(button_ring[0].spread_radius > px(0.0));
+
+            let style =
+                styles.dialog_button(theme.bg_primary, theme.text_primary, theme.bg_elevated);
+            let mut invalid_button = super::button::button(
+                "invalid-focus-ring",
+                style,
+                ControlState {
+                    invalid: true,
+                    focus_visible: true,
+                    ..Default::default()
+                },
+                1.0,
+            );
+            let mut invalid_unfocused = super::button::button(
+                "invalid-unfocused",
+                style,
+                ControlState {
+                    invalid: true,
+                    ..Default::default()
+                },
+                1.0,
+            );
+            assert_eq!(
+                invalid_button.style().border_color,
+                invalid_unfocused.style().border_color
+            );
+            assert_eq!(
+                invalid_button.style().box_shadow.as_ref().unwrap()[0].color,
+                expected
+            );
+
+            let input_style = styles.input_styles(InputRole::SidebarFilter, 1.5);
+            let mut pointer_focused_input =
+                super::input::input_shell(&input_style, true, false, 30.0);
+            assert!(pointer_focused_input.style().box_shadow.is_none());
+            let mut input = super::input::input_shell(&input_style, true, true, 30.0);
+            let input_ring = input.style().box_shadow.clone().unwrap();
+            assert_eq!(input_ring[0].color, expected);
+            assert!(input_ring[0].spread_radius > px(0.0));
+        }
     }
 
     #[test]
