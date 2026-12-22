@@ -129,6 +129,12 @@ pub(crate) struct WorkspaceConfig {
     /// can reopen folders the user granted access to in an earlier launch.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub bookmarks: BTreeMap<PathBuf, String>,
+    /// Last directory chosen by the user when saving a local file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_save_directory: Option<PathBuf>,
+    /// Last remote directory chosen by the user when saving a file, keyed by SSH destination.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub last_remote_save_directories: BTreeMap<String, String>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
@@ -158,6 +164,12 @@ pub(crate) struct SessionConfig {
     /// Index of the focused pane within the layout's leaf order.
     #[serde(default)]
     pub focused_pane_leaf: Option<usize>,
+    /// Expanded directories in the local workspace sidebar.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expanded_dirs: Vec<PathBuf>,
+    /// Expanded directories in the SSH remote workspace sidebar.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expanded_remote_dirs: Vec<String>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
@@ -704,6 +716,8 @@ mod tests {
                 order: vec![crate::editor::workspace_strip::WorkspaceKey::Local(
                     PathBuf::from("/tmp/project"),
                 )],
+                last_save_directory: None,
+                last_remote_save_directories: BTreeMap::new(),
             },
             ..SessionsFile::default()
         };
@@ -927,6 +941,8 @@ mod tests {
             next_tab_id: Some(8),
             pane_layout: None,
             focused_pane_leaf: None,
+            expanded_dirs: Vec::new(),
+            expanded_remote_dirs: Vec::new(),
             tabs: vec![TabSessionRecord {
                 id: "tab-7".to_string(),
                 kind: "editor".to_string(),

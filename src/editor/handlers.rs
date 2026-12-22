@@ -4583,16 +4583,14 @@ impl EditorView {
         } else {
             // No file path — open native save dialog in background
             let default_name = format!("{}.md", self.tabs[index].title);
+            let dialog_directory = self.preferred_save_directory();
             #[cfg(not(target_os = "macos"))]
             let title = self.t(crate::i18n::TextKey::SaveFileDialog).to_string();
             cx.spawn(async move |this, cx| {
                 #[cfg(target_os = "macos")]
                 let maybe_path = {
                     let receiver = this.update(cx, |_, cx| {
-                        cx.prompt_for_new_path(
-                            &std::env::home_dir().unwrap_or_default(),
-                            Some(&default_name),
-                        )
+                        cx.prompt_for_new_path(&dialog_directory, Some(&default_name))
                     });
                     match receiver {
                         Ok(receiver) => receiver.await.ok().and_then(Result::ok).flatten(),
@@ -4602,7 +4600,9 @@ impl EditorView {
                 #[cfg(not(target_os = "macos"))]
                 let maybe_path = cx
                     .background_executor()
-                    .spawn(async move { helpers::save_file_blocking(&default_name, &title) })
+                    .spawn(async move {
+                        helpers::save_file_blocking(&default_name, &title, Some(&dialog_directory))
+                    })
                     .await;
                 let Some(path) = maybe_path else {
                     return;
@@ -4626,6 +4626,7 @@ impl EditorView {
                     return;
                 }
                 this.update(cx, |editor, cx| {
+                    editor.remember_save_directory(&path);
                     let Some(owner) = editor.pane_id_for_tab(&tab_id) else {
                         return;
                     };
@@ -4676,13 +4677,12 @@ impl EditorView {
             .map(str::to_owned)
             .unwrap_or_else(|| format!("{}.md", self.tabs[index].title));
         let snapshot = self.current_snapshot();
-        #[cfg(target_os = "macos")]
         let dialog_directory = self.tabs[index]
             .path
             .as_deref()
             .and_then(std::path::Path::parent)
             .map(std::path::Path::to_path_buf)
-            .unwrap_or_else(|| std::env::home_dir().unwrap_or_default());
+            .unwrap_or_else(|| self.preferred_save_directory());
         #[cfg(not(target_os = "macos"))]
         let title = self.t(crate::i18n::TextKey::SaveFileDialog).to_string();
 
@@ -4697,7 +4697,9 @@ impl EditorView {
             #[cfg(not(target_os = "macos"))]
             let maybe_path = cx
                 .background_executor()
-                .spawn(async move { helpers::save_file_blocking(&default_name, &title) })
+                .spawn(async move {
+                    helpers::save_file_blocking(&default_name, &title, Some(&dialog_directory))
+                })
                 .await;
             let Some(path) = maybe_path else {
                 return;
@@ -4723,6 +4725,7 @@ impl EditorView {
             }
 
             this.update(cx, |editor, cx| {
+                editor.remember_save_directory(&path);
                 let Some(owner) = editor.pane_id_for_tab(&tab_id) else {
                     return;
                 };

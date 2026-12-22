@@ -165,23 +165,22 @@ fn workspace_menu_actions(
             WorkspaceMenuAction::AddLocal,
         ],
         ContextMenuKind::AddWorkspace => vec![WorkspaceMenuAction::AddLocal],
-        ContextMenuKind::SidebarCreate => {
-            return Some(vec![
-                WorkspaceMenuAction::NewFile,
-                WorkspaceMenuAction::NewFolder,
-            ]);
-        }
+        ContextMenuKind::SidebarCreate => vec![
+            WorkspaceMenuAction::NewFile,
+            WorkspaceMenuAction::NewFolder,
+            WorkspaceMenuAction::AddLocal,
+        ],
         ContextMenuKind::RemoteCreate { parent, generation } => {
-            return Some(
-                [false, true]
-                    .into_iter()
-                    .map(|folder| WorkspaceMenuAction::RemoteCreate {
-                        parent: parent.clone(),
-                        generation: *generation,
-                        folder,
-                    })
-                    .collect(),
-            );
+            let mut actions = [false, true]
+                .into_iter()
+                .map(|folder| WorkspaceMenuAction::RemoteCreate {
+                    parent: parent.clone(),
+                    generation: *generation,
+                    folder,
+                })
+                .collect::<Vec<_>>();
+            actions.push(WorkspaceMenuAction::AddLocal);
+            actions
         }
         ContextMenuKind::TerminalTabCreate => {
             let mut agent_clis = ChatAgentCli::all();

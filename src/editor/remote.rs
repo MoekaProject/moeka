@@ -2772,6 +2772,34 @@ impl EditorView {
                     let reconnect_root = root.clone();
                     let reconnect_destination = requested_destination.clone();
                     let take_over = foreground || editor.remote_workspace.is_none();
+                    let mut expanded = HashSet::from([root.clone()]);
+                    let restored_dirs =
+                        editor
+                            .pending_remote_expanded
+                            .remove(&workspace::remote_view_key(
+                                &reconnect_destination,
+                                &reconnect_root,
+                            ));
+                    if let Some(saved_dirs) = restored_dirs {
+                        for raw in saved_dirs {
+                            let candidate_path = match &root.path {
+                                moeka_fs::path::NativePath::Unix(_) => {
+                                    moeka_fs::path::NativePath::unix_absolute(&raw).ok()
+                                }
+                                moeka_fs::path::NativePath::Windows(_) => {
+                                    Some(moeka_fs::path::NativePath::Windows(
+                                        raw.encode_utf16().collect(),
+                                    ))
+                                }
+                            };
+                            if let Some(path) = candidate_path {
+                                let candidate = root.with_path(path);
+                                if rebase_resource(&candidate, &root, &root).is_some() {
+                                    expanded.insert(candidate);
+                                }
+                            }
+                        }
+                    }
                     let mut workspace = RemoteWorkspace {
                         reconnecting: false,
                         serial: NEXT_REMOTE_WORKSPACE_SERIAL.fetch_add(1, Ordering::Relaxed),
@@ -2782,7 +2810,7 @@ impl EditorView {
                         destination: reconnect_destination.clone(),
                         config_file: requested_config_file.clone(),
                         directories: HashMap::from([(root.clone(), entries)]),
-                        expanded: HashSet::from([root]),
+                        expanded,
                         loading: HashSet::new(),
                         refreshing: HashSet::new(),
                         directory_attempts: DirectoryLoadAttempts::default(),
@@ -2873,6 +2901,17 @@ impl EditorView {
                     }
                     editor.start_remote_watch(identity, generation, cx);
                     editor.begin_remote_rebind(cx);
+                    if let Some(workspace) = editor.remote_workspace.as_ref() {
+                        let dirs: Vec<ResourcePath> = workspace
+                            .expanded
+                            .iter()
+                            .filter(|dir| *dir != &workspace.root)
+                            .cloned()
+                            .collect();
+                        for dir in dirs {
+                            editor.load_remote_directory(dir, cx);
+                        }
+                    }
                     session_store::persist_session(editor);
                     if restoring.is_none() {
                         editor.notify_info(
@@ -5132,6 +5171,15 @@ impl EditorView {
                         }
                         editor.invalidate_sidebar_filter_index();
                         editor.load_remote_directory(parent, cx);
+                        if let Some(new_name) = target.path.file_name() {
+                            editor.notify_info(
+                                crate::i18n::renamed_to_message(
+                                    editor.ui_language,
+                                    &new_name.to_string(),
+                                ),
+                                cx,
+                            );
+                        }
                         session_store::persist_session(editor);
                     }
                     Err(error) => editor.notify_error(error.to_string(), cx),
@@ -5254,7 +5302,12 @@ impl EditorView {
                 };
                 path.to_string()
             } else {
-                format!("{}/{}", root_path.trim_end_matches('/'), initial)
+                let base_dir = self
+                    .last_remote_save_directories
+                    .get(&destination)
+                    .map(String::as_str)
+                    .unwrap_or(root_path);
+                format!("{}/{}", base_dir.trim_end_matches('/'), initial)
             };
             self.open_remote_path_picker(
                 RemoteInputMode::SaveAs(tab_id, false, self.remote_generation),
@@ -5671,6 +5724,10 @@ impl EditorView {
                 }
                 match result {
                     Ok(SaveOutcome::Saved(revision)) => {
+                        editor.remember_remote_save_directory(
+                            &destination,
+                            &resource.path.to_string(),
+                        );
                         let Some(owner) = editor.pane_id_for_tab(&tab_id) else {
                             return;
                         };
@@ -6323,6 +6380,7 @@ impl EditorView {
             workspace.expanded.insert(path.clone());
             self.load_remote_directory(path, cx);
         }
+        session_store::persist_session(self);
         cx.notify();
     }
 

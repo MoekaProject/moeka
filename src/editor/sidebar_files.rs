@@ -633,6 +633,12 @@ impl EditorView {
         }
         let mapping = attachments::PathMapping::new(old_path, new_path.clone());
         self.apply_workspace_link_rewrites(rewrite_context, &[mapping], cx);
+        if let Some(new_name) = new_path.file_name().and_then(|name| name.to_str()) {
+            self.notify_info(
+                crate::i18n::renamed_to_message(self.ui_language, new_name),
+                cx,
+            );
+        }
         if reveal_in_file_tree {
             self.reveal_path_in_sidebar(new_path, cx);
         }

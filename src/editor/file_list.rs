@@ -1538,7 +1538,7 @@ impl EditorView {
                                 .flex()
                                 .items_center()
                                 .min_w(px(0.0))
-                                .child(
+                                .child(tooltip::with_tooltip(
                                     crate::ui::typography::label(
                                         ss.file_title(title_color),
                                         self.ui_scale,
@@ -1558,7 +1558,10 @@ impl EditorView {
                                             ))
                                         },
                                     ),
-                                ),
+                                    cx.entity().clone(),
+                                    item.name.to_string(),
+                                    None::<&'static str>,
+                                )),
                         )
                         .when(preview_line_count > 0, |this| {
                             this.child(

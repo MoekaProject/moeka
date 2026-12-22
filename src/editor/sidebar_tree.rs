@@ -473,6 +473,7 @@ impl EditorView {
         }
         self.invalidate_sidebar_flattened_items();
         self.begin_sidebar_tree_motion(path, before);
+        session_store::persist_session(self);
         cx.notify();
     }
 
@@ -487,6 +488,7 @@ impl EditorView {
         }
         self.invalidate_sidebar_items_cache();
         self.context_menu = None;
+        session_store::persist_session(self);
         cx.notify();
     }
 

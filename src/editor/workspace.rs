@@ -950,6 +950,37 @@ impl EditorView {
             .unwrap_or(&self.sidebar_root)
     }
 
+    pub(crate) fn preferred_save_directory(&self) -> PathBuf {
+        if let Some(dir) = self.last_save_directory.as_ref()
+            && !dir.as_os_str().is_empty()
+        {
+            return dir.clone();
+        }
+        let active_root = self.active_workspace_root();
+        if !active_root.as_os_str().is_empty() {
+            return active_root.to_path_buf();
+        }
+        std::env::home_dir().unwrap_or_default()
+    }
+
+    pub(crate) fn remember_save_directory(&mut self, path: &Path) {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            self.last_save_directory = Some(parent.to_path_buf());
+            session_store::persist_session(self);
+        }
+    }
+
+    pub(crate) fn remember_remote_save_directory(&mut self, destination: &str, path: &str) {
+        if let Some((parent, _)) = path.rsplit_once('/') {
+            let dir = if parent.is_empty() { "/" } else { parent };
+            self.last_remote_save_directories
+                .insert(destination.to_string(), dir.to_string());
+            session_store::persist_session(self);
+        }
+    }
+
     pub(crate) fn workspace_for_pane(&self, pane: PaneId) -> Option<PathBuf> {
         if self.pane_layout.contains(pane) {
             return Some(self.live_view_key());

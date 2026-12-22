@@ -13180,15 +13180,23 @@ pub(crate) fn pick_folder_blocking(title: &str) -> Option<PathBuf> {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn save_file_blocking(default_name: &str, title: &str) -> Option<PathBuf> {
+pub(crate) fn save_file_blocking(
+    default_name: &str,
+    title: &str,
+    directory: Option<&Path>,
+) -> Option<PathBuf> {
     let default_name = default_name.to_string();
     let title = title.to_string();
+    let directory = directory.map(Path::to_path_buf);
     crate::platform::dialog::run(move || {
-        rfd::FileDialog::new()
+        let mut dialog = rfd::FileDialog::new()
             .set_title(title)
             .set_file_name(default_name)
-            .add_filter("Markdown", &["md", "markdown"])
-            .save_file()
+            .add_filter("Markdown", &["md", "markdown"]);
+        if let Some(directory) = directory {
+            dialog = dialog.set_directory(directory);
+        }
+        dialog.save_file()
     })
 }
 

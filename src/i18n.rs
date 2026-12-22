@@ -3619,6 +3619,23 @@ pub(crate) fn add_selection_to_chat_label(language: UiLanguage) -> &'static str 
     }
 }
 
+pub(crate) fn renamed_to_message(language: UiLanguage, name: &str) -> String {
+    match language {
+        UiLanguage::ChineseSimplified => format!("已重命名为 {name}"),
+        UiLanguage::ChineseTraditional => format!("已重新命名為 {name}"),
+        UiLanguage::Japanese => format!("{name} に名前を変更しました"),
+        UiLanguage::Korean => format!("{name}(으)로 이름이 변경되었습니다"),
+        UiLanguage::French => format!("Renommé en {name}"),
+        UiLanguage::German => format!("Umbenannt in {name}"),
+        UiLanguage::Spanish => format!("Renombrado a {name}"),
+        UiLanguage::Portuguese => format!("Renomeado para {name}"),
+        UiLanguage::Russian => format!("Переименовано в {name}"),
+        UiLanguage::Arabic => format!("تمت إعادة التسمية إلى {name}"),
+        UiLanguage::Hindi => format!("नाम बदलकर {name} किया गया"),
+        UiLanguage::English => format!("Renamed to {name}"),
+    }
+}
+
 pub(crate) fn move_tab_to_pane_label(language: UiLanguage, pane_number: usize) -> String {
     match language {
         UiLanguage::ChineseSimplified => format!("移动到分屏 {pane_number}"),

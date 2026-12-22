@@ -181,25 +181,62 @@ fn apply_persist_session(
         .workspaces
         .bookmarks
         .retain(|root, _| editor.workspaces.contains(root));
-    let session = workspace_session_record(editor, &editor.pane_layout, editor.focused_pane_id);
+    config.workspaces.last_save_directory = editor.last_save_directory.clone();
+    config.workspaces.last_remote_save_directories = editor.last_remote_save_directories.clone();
+    let mut session = workspace_session_record(editor, &editor.pane_layout, editor.focused_pane_id);
     // Startup/theme refreshes can operate on the default welcome tab before a
     // real restored session is ready. Preserve a previously saved work session
     // instead of overwriting it with that placeholder state.
     if !is_default_welcome_session(editor) || !session_contains_nonwelcome_tabs(&config.sessions) {
+        let mut previous_sessions = std::mem::take(&mut config.workspace_sessions);
+        let live_key = editor.live_view_key();
+        let live_is_remote = workspace::is_remote_view_key(&live_key);
+        if live_is_remote {
+            if let Some(workspace) = editor.remote_workspace.as_ref() {
+                session.expanded_remote_dirs = sorted_remote_expanded_dirs(&workspace.expanded);
+            }
+        } else {
+            session.expanded_dirs = sorted_local_expanded_dirs(&editor.expanded_dirs);
+        }
         config.sessions = session.clone();
         config.workspace_sessions = editor
             .workspace_states
             .iter()
             .map(|(root, state)| {
-                (
-                    root.clone(),
-                    workspace_session_record(editor, &state.layout, state.focused_pane),
-                )
+                let mut record =
+                    workspace_session_record(editor, &state.layout, state.focused_pane);
+                if workspace::is_remote_view_key(root) {
+                    if let Some(workspace) = editor
+                        .parked_remote_workspaces
+                        .iter()
+                        .find(|w| workspace::remote_view_key(&w.destination, &w.root) == *root)
+                    {
+                        record.expanded_remote_dirs =
+                            sorted_remote_expanded_dirs(&workspace.expanded);
+                    } else if let Some(pending) = editor.pending_remote_expanded.get(root) {
+                        let mut dirs: Vec<String> = pending.iter().cloned().collect();
+                        dirs.sort();
+                        record.expanded_remote_dirs = dirs;
+                    } else if let Some(prev) = previous_sessions.remove(root) {
+                        record.expanded_remote_dirs = prev.expanded_remote_dirs;
+                    }
+                } else {
+                    record.expanded_dirs = sorted_local_expanded_dirs(&state.expanded_dirs);
+                }
+                (root.clone(), record)
             })
             .collect();
-        config
-            .workspace_sessions
-            .insert(editor.live_view_key(), session);
+        // Preserve pending expanded dirs for any disconnected/reconnecting SSH workspace.
+        for (key, pending) in &editor.pending_remote_expanded {
+            if !config.workspace_sessions.contains_key(key) {
+                let mut record = previous_sessions.remove(key).unwrap_or_default();
+                let mut dirs: Vec<String> = pending.iter().cloned().collect();
+                dirs.sort();
+                record.expanded_remote_dirs = dirs;
+                config.workspace_sessions.insert(key.clone(), record);
+            }
+        }
+        config.workspace_sessions.insert(live_key, session);
     }
     Some(config.clone())
 }
@@ -217,6 +254,25 @@ pub(crate) fn persist_session(editor: &EditorView) {
     let _ = session_writer().send(SessionWrite::Save(snapshot.clone()));
     drop(cached);
     persist_workspace_bookmarks(&snapshot.workspaces);
+}
+
+fn sorted_local_expanded_dirs(dirs: &HashSet<PathBuf>) -> Vec<PathBuf> {
+    let mut list: Vec<PathBuf> = dirs
+        .iter()
+        .filter(|path| !path.as_os_str().is_empty())
+        .cloned()
+        .collect();
+    list.sort();
+    list
+}
+
+fn sorted_remote_expanded_dirs(dirs: &HashSet<moeka_fs::path::ResourcePath>) -> Vec<String> {
+    let mut list: Vec<String> = dirs
+        .iter()
+        .map(|resource| resource.path.to_string())
+        .collect();
+    list.sort();
+    list
 }
 
 fn workspace_session_record(
@@ -239,6 +295,8 @@ fn workspace_session_record(
         tabs,
         pane_layout: Some(layout_record),
         focused_pane_leaf: layout.leaf_ids().iter().position(|id| *id == focused),
+        expanded_dirs: Vec::new(),
+        expanded_remote_dirs: Vec::new(),
     }
 }
 
@@ -343,6 +401,8 @@ fn workspace_sessions_restore_hidden_layouts_without_loading_them(cx: &mut gpui:
                     .collect(),
             }),
             focused_pane_leaf: Some(1),
+            expanded_dirs: Vec::new(),
+            expanded_remote_dirs: Vec::new(),
         }
     };
     let config = config_store::SessionsFile {
@@ -553,6 +613,10 @@ fn restore_session_config(
     editor.ssh_restore = config.workspaces.ssh.take();
     editor.ssh_restore_more = std::mem::take(&mut config.workspaces.ssh_more);
     editor.workspace_strip_order = std::mem::take(&mut config.workspaces.order);
+    editor.last_save_directory = config.workspaces.last_save_directory.take();
+    editor.last_remote_save_directories =
+        std::mem::take(&mut config.workspaces.last_remote_save_directories);
+    editor.pending_remote_expanded.clear();
     if let Some(session) = config.workspace_sessions.remove(&active_root) {
         config.sessions = session;
     }
@@ -566,7 +630,26 @@ fn restore_session_config(
         editor.sidebar_root = active_root.clone();
         editor.sidebar_visible = true;
         editor.expanded_dirs.clear();
-        editor.expanded_dirs.insert(active_root);
+        editor.expanded_dirs.insert(active_root.clone());
+        if workspace::is_remote_view_key(&active_root) {
+            if !config.sessions.expanded_remote_dirs.is_empty() {
+                editor.pending_remote_expanded.insert(
+                    active_root,
+                    config
+                        .sessions
+                        .expanded_remote_dirs
+                        .iter()
+                        .cloned()
+                        .collect(),
+                );
+            }
+        } else {
+            for dir in &config.sessions.expanded_dirs {
+                if dir.starts_with(&active_root) {
+                    editor.expanded_dirs.insert(dir.clone());
+                }
+            }
+        }
     }
     // Saved workspaces of any kind (including SSH ones still reconnecting) show the sidebar.
     if !editor.workspaces.is_empty() || editor.has_sidebar_workspace() {
@@ -657,6 +740,20 @@ fn restore_session_config(
             .and_then(|index| layout.leaf_ids().get(index).copied())
             .unwrap_or_else(|| layout.first_leaf());
         let mut state = workspace::WorkspaceState::new(&root, layout.clone(), focused);
+        if workspace::is_remote_view_key(&root) {
+            if !session.expanded_remote_dirs.is_empty() {
+                editor.pending_remote_expanded.insert(
+                    root.clone(),
+                    session.expanded_remote_dirs.iter().cloned().collect(),
+                );
+            }
+        } else {
+            for dir in &session.expanded_dirs {
+                if dir.starts_with(&root) {
+                    state.expanded_dirs.insert(dir.clone());
+                }
+            }
+        }
         state.needs_hydration = true;
         editor.workspace_states.insert(root.clone(), state);
         editor.panes.extend(parked);
