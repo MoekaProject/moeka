@@ -156,6 +156,10 @@ impl MinimapState {
         self.snapshots.clear();
     }
 
+    pub(super) fn has_snapshot(&self) -> bool {
+        !self.snapshots.is_empty()
+    }
+
     fn publish(&mut self, tab: Option<String>, snapshot: Snapshot) {
         if self.tab != tab {
             *self = Self::default();

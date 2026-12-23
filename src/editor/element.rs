@@ -15343,7 +15343,9 @@ impl Element for EditorElement {
                     state.table_bgs.len().hash(&mut hasher);
                     hasher.finish()
                 };
-                if editor.last_minimap_snapshot_signature.get() != Some(signature) {
+                if !editor.minimap_state.has_snapshot()
+                    || editor.last_minimap_snapshot_signature.get() != Some(signature)
+                {
                     let snapshot = state.minimap_snapshot(
                         snapshot_bounds,
                         editor.styles.editor.editor_bg,
