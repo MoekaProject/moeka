@@ -2775,7 +2775,13 @@ impl EditorView {
                                         .child(self.render_utility_panel(cx)),
                                 ),
                         )
-                        .child(
+                        .child({
+                            let editor_surface = self.styles.editor_surface();
+                            let editor_inset_x = if editor_surface.is_rounded() {
+                                self.scaled(editor_surface.inset_x_px)
+                            } else {
+                                0.0
+                            };
                             div()
                                 .id("utility-panel-resize-handle")
                                 .occlude()
@@ -2783,28 +2789,28 @@ impl EditorView {
                                 // Span the full column height (including the
                                 // tab bar spacer) so the resize indicator runs
                                 // continuously to the top of the window.
-                                .left(px(-handle_width / 2.0))
+                                .left(px(-handle_width / 2.0 - editor_inset_x))
                                 .top_0()
                                 .w(px(handle_width))
                                 .h_full()
                                 .group("utility-panel-resize")
                                 .cursor(CursorStyle::ResizeLeftRight)
-                                .child(
-                                    // Hover highlight on the panel's
-                                    // left border.
-                                    div()
-                                        .absolute()
-                                        .left(px(handle_width / 2.0))
-                                        .top_0()
-                                        .w(px(hover_indicator_width))
-                                        .h_full()
-                                        .when(self.utility_panel_resizing, |style| {
-                                            style.bg(hover_indicator_color)
-                                        })
-                                        .group_hover("utility-panel-resize", move |style| {
-                                            style.bg(hover_indicator_color)
-                                        }),
-                                )
+                                .when(!self.utility_panel_resizing, |this| {
+                                    this.child(
+                                        // Hover highlight centered on the editor's
+                                        // right border; during drag the window-wide
+                                        // overlay owns the single indicator line.
+                                        div()
+                                            .absolute()
+                                            .left(px(handle_width / 2.0))
+                                            .top_0()
+                                            .w(px(hover_indicator_width))
+                                            .h_full()
+                                            .group_hover("utility-panel-resize", move |style| {
+                                                style.bg(hover_indicator_color)
+                                            }),
+                                    )
+                                })
                                 .on_mouse_move(cx.listener(
                                     |this, event: &MouseMoveEvent, window, cx| {
                                         if this.utility_panel_resizing {
@@ -2830,8 +2836,15 @@ impl EditorView {
                                                         ),
                                                     )
                                                 });
-                                            let new_width =
-                                                window_width - f32::from(event.position.x);
+                                            let editor_surface = this.styles.editor_surface();
+                                            let editor_inset_x = if editor_surface.is_rounded() {
+                                                this.scaled(editor_surface.inset_x_px)
+                                            } else {
+                                                0.0
+                                            };
+                                            let new_width = window_width
+                                                - f32::from(event.position.x)
+                                                - editor_inset_x;
                                             let new_width =
                                                 clamp_resize_dimension(new_width, min_w, max_w);
                                             if let Some(panel) =
@@ -2872,8 +2885,8 @@ impl EditorView {
                                         this.utility_panel_resizing = false;
                                         cx.notify();
                                     }),
-                                ),
-                        ),
+                                )
+                        }),
                 )
             })
             .into_any_element()
@@ -3888,24 +3901,55 @@ impl Render for EditorView {
                     }),
             )
             // Transparent sensing area for resize drag
-            .child(
+            .child({
+                let editor_surface = self.styles.editor_surface();
+                let editor_inset_x = if editor_surface.is_rounded() {
+                    self.scaled(editor_surface.inset_x_px)
+                } else {
+                    0.0
+                };
+                let touches_editor = file_list_w <= 0.5 && search_w <= 0.5;
+                let line_x = sidebar_w
+                    + if touches_editor {
+                        editor_inset_x
+                    } else {
+                        -hover_indicator_width
+                    };
                 div()
                     .id("sidebar-resize-handle")
                     .occlude()
                     .absolute()
-                    .left(px(sidebar_w - handle_width / 2.0))
+                    .left(px(line_x - handle_width / 2.0))
                     .top_0()
                     .w(px(handle_width))
                     .h_full()
+                    .group("sidebar-resize")
                     .cursor(CursorStyle::ResizeLeftRight)
-                    .hover(move |style| {
-                        style
-                            .border_l(px(hover_indicator_width))
-                            .border_color(hover_indicator_color)
+                    .when(!self.sidebar_resizing, |this| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .left(px(handle_width / 2.0))
+                                .top_0()
+                                .w(px(hover_indicator_width))
+                                .h_full()
+                                .group_hover("sidebar-resize", move |style| {
+                                    style.bg(hover_indicator_color)
+                                }),
+                        )
                     })
                     .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                         if this.sidebar_resizing {
-                            let new_width = f32::from(event.position.x);
+                            let editor_surface = this.styles.editor_surface();
+                            let editor_inset_x = if editor_surface.is_rounded()
+                                && this.file_list_width() <= 0.5
+                                && this.workspace_search_panel_width() <= 0.5
+                            {
+                                this.scaled(editor_surface.inset_x_px)
+                            } else {
+                                0.0
+                            };
+                            let new_width = f32::from(event.position.x) - editor_inset_x;
                             let min_w =
                                 this.scaled(this.styles.sidebar.sidebar_resize_min_width_px);
                             let max_w =
@@ -3939,23 +3983,46 @@ impl Render for EditorView {
                             this.sidebar_resizing = false;
                             cx.notify();
                         }),
-                    ),
-            )
+                    )
+            })
             .when(file_list_w > 0.5, |this| {
+                let editor_surface = self.styles.editor_surface();
+                let editor_inset_x = if editor_surface.is_rounded() {
+                    self.scaled(editor_surface.inset_x_px)
+                } else {
+                    0.0
+                };
+                let touches_editor = search_w <= 0.5;
+                let line_x = sidebar_w
+                    + file_list_w
+                    + if touches_editor {
+                        editor_inset_x
+                    } else {
+                        -hover_indicator_width
+                    };
                 this.child(
                     div()
                         .id("file-list-resize-handle")
                         .occlude()
                         .absolute()
-                        .left(px(sidebar_w + file_list_w - handle_width / 2.0))
+                        .left(px(line_x - handle_width / 2.0))
                         .top_0()
                         .w(px(handle_width))
                         .h_full()
+                        .group("file-list-resize")
                         .cursor(CursorStyle::ResizeLeftRight)
-                        .hover(move |style| {
-                            style
-                                .border_l(px(hover_indicator_width))
-                                .border_color(hover_indicator_color)
+                        .when(!self.file_list_resizing, |this| {
+                            this.child(
+                                div()
+                                    .absolute()
+                                    .left(px(handle_width / 2.0))
+                                    .top_0()
+                                    .w(px(hover_indicator_width))
+                                    .h_full()
+                                    .group_hover("file-list-resize", move |style| {
+                                        style.bg(hover_indicator_color)
+                                    }),
+                            )
                         })
                         .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                             if this.file_list_resizing {
@@ -4003,20 +4070,36 @@ impl Render for EditorView {
                 )
             })
             .when(search_w > 0.5, |this| {
+                let editor_surface = self.styles.editor_surface();
+                let editor_inset_x = if editor_surface.is_rounded() {
+                    self.scaled(editor_surface.inset_x_px)
+                } else {
+                    0.0
+                };
+                let line_x = sidebar_w + file_list_w + search_w + editor_inset_x;
                 this.child(
                     div()
                         .id("workspace-search-resize-handle")
                         .occlude()
                         .absolute()
-                        .left(px(sidebar_w + file_list_w + search_w - handle_width / 2.0))
+                        .left(px(line_x - handle_width / 2.0))
                         .top_0()
                         .w(px(handle_width))
                         .h_full()
+                        .group("workspace-search-resize")
                         .cursor(CursorStyle::ResizeLeftRight)
-                        .hover(move |style| {
-                            style
-                                .border_l(px(hover_indicator_width))
-                                .border_color(hover_indicator_color)
+                        .when(!self.workspace_search_resizing, |this| {
+                            this.child(
+                                div()
+                                    .absolute()
+                                    .left(px(handle_width / 2.0))
+                                    .top_0()
+                                    .w(px(hover_indicator_width))
+                                    .h_full()
+                                    .group_hover("workspace-search-resize", move |style| {
+                                        style.bg(hover_indicator_color)
+                                    }),
+                            )
                         })
                         // Dragging is tracked by the window-wide overlay, so a
                         // fast pointer cannot outrun this thin hit area.
@@ -4302,10 +4385,18 @@ impl Render for EditorView {
             )
         })
         .when(pointer_dragging, |this| {
+            let editor_surface = self.styles.editor_surface();
+            let editor_inset_x = if editor_surface.is_rounded() {
+                self.scaled(editor_surface.inset_x_px)
+            } else {
+                0.0
+            };
             let indicator_line = if self.sidebar_resizing {
                 let iw = self.scaled(self.styles.sidebar.sidebar_resize_active_indicator_width_px);
                 let ic = self.styles.sidebar.sidebar_resize_active_indicator_color;
-                let x = self.sidebar_width() - iw;
+                let touches_editor =
+                    self.file_list_width() <= 0.5 && self.workspace_search_panel_width() <= 0.5;
+                let x = self.sidebar_width() + if touches_editor { editor_inset_x } else { -iw };
                 Some(
                     div()
                         .absolute()
@@ -4319,7 +4410,10 @@ impl Render for EditorView {
             } else if self.file_list_resizing {
                 let iw = self.scaled(self.styles.sidebar.sidebar_resize_active_indicator_width_px);
                 let ic = self.styles.sidebar.sidebar_resize_active_indicator_color;
-                let x = self.sidebar_width() + self.file_list_width() - iw;
+                let touches_editor = self.workspace_search_panel_width() <= 0.5;
+                let x = self.sidebar_width()
+                    + self.file_list_width()
+                    + if touches_editor { editor_inset_x } else { -iw };
                 Some(
                     div()
                         .absolute()
@@ -4336,7 +4430,7 @@ impl Render for EditorView {
                 let x = self.sidebar_width()
                     + self.file_list_width()
                     + self.workspace_search_panel_width()
-                    - iw;
+                    + editor_inset_x;
                 Some(
                     div()
                         .absolute()
@@ -4357,20 +4451,15 @@ impl Render for EditorView {
                     .styles
                     .utility_panel
                     .utility_panel_resize_active_indicator_color;
-                let top = if self.tabs.is_empty() {
-                    0.0
-                } else {
-                    self.tab_bar_height()
-                };
-                let height = (self.last_window_height - top).max(0.0);
-                let x = (self.last_window_width - self.utility_panel_width()).max(0.0);
+                let x =
+                    (self.last_window_width - self.utility_panel_width() - editor_inset_x).max(0.0);
                 Some(
                     div()
                         .absolute()
                         .left(px(x))
-                        .top(px(top))
+                        .top_0()
                         .w(px(iw))
-                        .h(px(height))
+                        .h_full()
                         .bg(ic)
                         .into_any_element(),
                 )
@@ -4404,7 +4493,16 @@ impl Render for EditorView {
                             this.update_pane_resize_drag(event.position);
                             cx.notify();
                         } else if this.sidebar_resizing {
-                            let new_width = f32::from(event.position.x);
+                            let editor_surface = this.styles.editor_surface();
+                            let editor_inset_x = if editor_surface.is_rounded()
+                                && this.file_list_width() <= 0.5
+                                && this.workspace_search_panel_width() <= 0.5
+                            {
+                                this.scaled(editor_surface.inset_x_px)
+                            } else {
+                                0.0
+                            };
+                            let new_width = f32::from(event.position.x) - editor_inset_x;
                             let min_w =
                                 this.scaled(this.styles.sidebar.sidebar_resize_min_width_px);
                             let max_w =
@@ -4429,13 +4527,19 @@ impl Render for EditorView {
                             this.file_list_width_task = None;
                             cx.notify();
                         } else if this.workspace_search_resizing {
+                            let editor_surface = this.styles.editor_surface();
+                            let editor_inset_x = if editor_surface.is_rounded() {
+                                this.scaled(editor_surface.inset_x_px)
+                            } else {
+                                0.0
+                            };
                             let left_edge = this.sidebar_width() + this.file_list_width();
                             let min_w =
                                 this.scaled(this.styles.sidebar.sidebar_resize_min_width_px);
                             let max_w =
                                 this.scaled(this.styles.sidebar.sidebar_resize_max_width_px);
                             let new_width = clamp_resize_dimension(
-                                f32::from(event.position.x) - left_edge,
+                                f32::from(event.position.x) - left_edge - editor_inset_x,
                                 min_w,
                                 max_w,
                             );
@@ -4460,8 +4564,14 @@ impl Render for EditorView {
                                         ),
                                     )
                                 });
+                            let editor_surface = this.styles.editor_surface();
+                            let editor_inset_x = if editor_surface.is_rounded() {
+                                this.scaled(editor_surface.inset_x_px)
+                            } else {
+                                0.0
+                            };
                             let new_size = clamp_resize_dimension(
-                                window_width - f32::from(event.position.x),
+                                window_width - f32::from(event.position.x) - editor_inset_x,
                                 min_w,
                                 max_w,
                             );

@@ -183,6 +183,28 @@ fn apply_persist_session(
         .retain(|root, _| editor.workspaces.contains(root));
     config.workspaces.last_save_directory = editor.last_save_directory.clone();
     config.workspaces.last_remote_save_directories = editor.last_remote_save_directories.clone();
+    if editor.last_window_width > 0.0 && editor.last_window_height > 0.0 {
+        config.window = Some(config_store::WindowSessionConfig {
+            width: Some(editor.last_window_width),
+            height: Some(editor.last_window_height),
+        });
+    }
+    config.panels = Some(config_store::PanelSessionConfig {
+        sidebar_visible: editor.sidebar_visible,
+        sidebar_width: editor.active_sidebar_custom_width(),
+        file_list_visible: editor.file_list_visible,
+        file_list_width: editor.file_list_custom_width,
+        workspace_search_visible: editor.workspace_search_visible,
+        workspace_search_width: (editor.workspace_search_panel_width() > 0.5)
+            .then(|| editor.workspace_search_panel_width()),
+        utility_panel: editor.utility_panel.map(|panel| match panel {
+            RightUtilityPanel::Outline => "outline".to_string(),
+            RightUtilityPanel::Info => "info".to_string(),
+        }),
+        utility_panel_width: editor
+            .utility_panel
+            .and_then(|panel| editor.utility_panel_custom_width_for(panel)),
+    });
     let mut session = workspace_session_record(editor, &editor.pane_layout, editor.focused_pane_id);
     // Startup/theme refreshes can operate on the default welcome tab before a
     // real restored session is ready. Preserve a previously saved work session
@@ -616,6 +638,51 @@ fn restore_session_config(
     editor.last_save_directory = config.workspaces.last_save_directory.take();
     editor.last_remote_save_directories =
         std::mem::take(&mut config.workspaces.last_remote_save_directories);
+    if let Some(window) = config.window.take() {
+        if let Some(width) = window.width.filter(|w| w.is_finite() && *w > 0.0) {
+            editor.last_window_width = width;
+        }
+        if let Some(height) = window.height.filter(|h| h.is_finite() && *h > 0.0) {
+            editor.last_window_height = height;
+        }
+    }
+    if let Some(panels) = config.panels.take() {
+        editor.sidebar_visible = panels.sidebar_visible;
+        if let Some(width) = panels.sidebar_width.filter(|w| w.is_finite() && *w > 0.0) {
+            editor.set_active_sidebar_custom_width(width);
+            editor.set_sidebar_width_immediately(width);
+        }
+        editor.file_list_visible = panels.file_list_visible;
+        if let Some(width) = panels.file_list_width.filter(|w| w.is_finite() && *w > 0.0) {
+            editor.file_list_custom_width = Some(width);
+            editor.file_list_display_width = width;
+            editor.file_list_layout_width = width;
+            editor.file_list_width_target = width;
+        }
+        editor.workspace_search_visible = panels.workspace_search_visible;
+        if let Some(width) = panels
+            .workspace_search_width
+            .filter(|w| w.is_finite() && *w > 0.0)
+        {
+            editor.set_workspace_search_width_immediately(width);
+        }
+        let utility_panel = match panels.utility_panel.as_deref() {
+            Some("outline") => Some(RightUtilityPanel::Outline),
+            Some("info") => Some(RightUtilityPanel::Info),
+            _ => None,
+        };
+        editor.utility_panel = utility_panel;
+        editor.displayed_utility_panel = utility_panel;
+        if let (Some(panel), Some(width)) = (
+            utility_panel,
+            panels
+                .utility_panel_width
+                .filter(|w| w.is_finite() && *w > 0.0),
+        ) {
+            editor.set_utility_panel_custom_width_for(panel, Some(width));
+            editor.set_utility_panel_width_immediately(width);
+        }
+    }
     editor.pending_remote_expanded.clear();
     if let Some(session) = config.workspace_sessions.remove(&active_root) {
         config.sessions = session;

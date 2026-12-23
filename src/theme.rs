@@ -4484,6 +4484,7 @@ pub struct SelfDrawnPalette {
     pub gutter_fold_hover_color: Hsla,
     pub image_edit_icon_color: Hsla,
     pub sidebar_scrollbar_thumb_color: Hsla,
+    #[allow(dead_code)]
     pub table_handle_neutral: Hsla,
     pub table_handle_indicator: Hsla,
     pub front_matter_type: Hsla,

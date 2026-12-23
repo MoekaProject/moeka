@@ -95,6 +95,7 @@ pub(crate) fn paint_code_block_button(button: &PaintedButton, window: &mut Windo
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn table_border_track_path(
     table_left: f32,
     table_top: f32,
@@ -412,6 +413,7 @@ impl TableHandleControl {
             )
         }
     }
+    #[allow(dead_code)]
     pub fn track_path(
         left: f32,
         top: f32,

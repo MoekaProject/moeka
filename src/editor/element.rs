@@ -7134,7 +7134,7 @@ impl EditorElement {
         )> = Vec::new();
         let mut image_borders: Vec<PaintQuad> = Vec::new();
         let mut table_borders: Vec<PaintQuad> = Vec::new();
-        let mut table_border_paths: Vec<(Path<Pixels>, Hsla)> = Vec::new();
+        let table_border_paths: Vec<(Path<Pixels>, Hsla)> = Vec::new();
         let mut table_bgs: Vec<PaintQuad> = Vec::new();
         let table_icons: Vec<(Bounds<Pixels>, &'static str, Hsla)> = Vec::new();
         let mut inline_decoration_quads: Vec<PaintQuad> = Vec::new();
@@ -11887,31 +11887,8 @@ impl EditorElement {
                             });
                         let border_width_px =
                             editor.scaled(editor.styles.self_drawn.table_border_track_width_px);
-                        let outer_radius_px = table_styles.table_outer_radius_px;
-                        let track_opacity = if editor.active_tab_is_read_only() {
-                            0.0
-                        } else if border_selection.is_some() {
-                            1.0
-                        } else {
-                            window.hover_transition_progress(
-                                ("table-track", ti.table_start_line),
-                                show_table_border,
-                            )
-                        };
-                        if track_opacity > 0.0 {
-                            let mut neutral = editor.styles.self_drawn.colors.table_handle_neutral;
-                            neutral.a *= track_opacity;
+                        if !editor.active_tab_is_read_only() {
                             let active_color = editor.styles.self_drawn.colors.table_handle_active;
-                            if let Some(path) = TableHandleControl::track_path(
-                                table_left,
-                                table_top,
-                                table_left + table_width,
-                                table_top + layout.total_height,
-                                border_width_px,
-                                outer_radius_px,
-                            ) {
-                                table_border_paths.push((path, neutral));
-                            }
                             let mut hx = 0.0_f32;
                             for ci in 0..layout.col_count {
                                 let cell_w = layout
@@ -11940,7 +11917,7 @@ impl EditorElement {
                                 let opacity = if selected { 1.0 } else { hover };
                                 if opacity > 0.0 {
                                     let mut color = active_color;
-                                    color.a *= track_opacity * opacity;
+                                    color.a *= opacity;
                                     table_borders.push(quad(
                                         segment,
                                         Corners::all(px(0.0)),
@@ -11976,7 +11953,7 @@ impl EditorElement {
                                 let opacity = if selected { 1.0 } else { hover };
                                 if opacity > 0.0 {
                                     let mut color = active_color;
-                                    color.a *= track_opacity * opacity;
+                                    color.a *= opacity;
                                     table_borders.push(quad(
                                         segment,
                                         Corners::all(px(0.0)),

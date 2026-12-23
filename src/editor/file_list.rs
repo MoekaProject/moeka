@@ -1838,8 +1838,13 @@ impl EditorView {
             .flex_col()
             .relative()
             .bg(ss.file_list_bg)
-            .border_r(px(ss.sidebar_resize_indicator_width_px))
-            .border_color(ss.sidebar_resize_indicator_color)
+            .when(
+                !self.styles.editor_surface().is_rounded() || self.workspace_search_visible,
+                |this| {
+                    this.border_r(px(ss.sidebar_resize_indicator_width_px))
+                        .border_color(ss.sidebar_resize_indicator_color)
+                },
+            )
             .child(self.render_file_list_header(&dir, cx))
             .child(if is_empty {
                 let menu_dir = dir.clone();

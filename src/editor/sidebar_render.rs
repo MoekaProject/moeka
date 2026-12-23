@@ -1560,20 +1560,6 @@ impl EditorView {
             .flex_col()
             .relative()
             .bg(ss.sidebar_bg)
-            .when(self.sidebar_resizing, |this| {
-                this.border_r(px(self.scaled(ss.sidebar_resize_active_indicator_width_px)))
-                    .border_color(ss.sidebar_resize_active_indicator_color)
-            })
-            .when(
-                !self.sidebar_resizing
-                    && (!self.styles.editor_surface().is_rounded()
-                        || self.file_list_visible
-                        || self.workspace_search_visible),
-                |this| {
-                    this.border_r(px(ss.sidebar_resize_indicator_width_px))
-                        .border_color(ss.sidebar_resize_indicator_color)
-                },
-            )
             .child(top_spacer)
             .when(has_root, |this| this.child(self.render_sidebar_filter(cx)))
             .when(has_root || !starred_files.is_empty(), |this| {

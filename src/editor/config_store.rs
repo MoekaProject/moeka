@@ -110,6 +110,38 @@ pub(crate) struct SessionsFile {
     pub sessions: SessionConfig,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub workspace_sessions: BTreeMap<PathBuf, SessionConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<WindowSessionConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panels: Option<PanelSessionConfig>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq)]
+pub(crate) struct WindowSessionConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<f32>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq)]
+pub(crate) struct PanelSessionConfig {
+    #[serde(default)]
+    pub sidebar_visible: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidebar_width: Option<f32>,
+    #[serde(default)]
+    pub file_list_visible: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_list_width: Option<f32>,
+    #[serde(default)]
+    pub workspace_search_visible: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_search_width: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub utility_panel: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub utility_panel_width: Option<f32>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq)]
@@ -322,6 +354,8 @@ impl Default for SessionsFile {
             workspaces: WorkspaceConfig::default(),
             sessions: SessionConfig::default(),
             workspace_sessions: BTreeMap::new(),
+            window: None,
+            panels: None,
         }
     }
 }

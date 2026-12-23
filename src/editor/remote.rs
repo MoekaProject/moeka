@@ -7239,14 +7239,6 @@ impl EditorView {
             .flex_col()
             .relative()
             .bg(ss.sidebar_bg)
-            .when(self.sidebar_resizing, |this| {
-                this.border_r(px(self.scaled(ss.sidebar_resize_active_indicator_width_px)))
-                    .border_color(ss.sidebar_resize_active_indicator_color)
-            })
-            .when(!self.sidebar_resizing, |this| {
-                this.border_r(px(ss.sidebar_resize_indicator_width_px))
-                    .border_color(ss.sidebar_resize_indicator_color)
-            })
             .child(top_spacer)
             .child(self.render_sidebar_filter(cx))
             .child(starred_section)
