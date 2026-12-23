@@ -13146,6 +13146,7 @@ impl EditorView {
 
     fn clear_line_display_info(&mut self) {
         self.minimap_state.clear_snapshot();
+        self.last_minimap_snapshot_signature.set(None);
         self.invalidate_front_matter_control_geometry();
         self.line_display_info = LineDisplayCache::new();
         self.reset_sparse_line_geometry();

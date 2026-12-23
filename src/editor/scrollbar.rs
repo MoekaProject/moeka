@@ -65,16 +65,18 @@ pub(crate) enum PanelScrollbarKind {
     FileList,
     Info,
     Outline,
+    Settings,
     ChatTerminal,
 }
 
 impl PanelScrollbarKind {
-    pub(crate) const ALL: [Self; 6] = [
+    pub(crate) const ALL: [Self; 7] = [
         Self::Sidebar,
         Self::WorkspaceSearch,
         Self::FileList,
         Self::Info,
         Self::Outline,
+        Self::Settings,
         Self::ChatTerminal,
     ];
 
@@ -85,6 +87,7 @@ impl PanelScrollbarKind {
             Self::FileList => "file-list-scrollbar",
             Self::Info => "info-scrollbar",
             Self::Outline => "outline-panel-scrollbar",
+            Self::Settings => "settings-panel-scrollbar",
             Self::ChatTerminal => "chat-terminal-scrollbar",
         }
     }
@@ -471,6 +474,12 @@ impl EditorView {
                     f32::from(self.outline_panel_scroll_handle.bounds().size.height);
                 (metrics, track_height_px, 0.0)
             }
+            PanelScrollbarKind::Settings => {
+                let metrics =
+                    VerticalScrollbarMetrics::from_scroll_handle(&self.settings_scroll_handle)?;
+                let track_height_px = f32::from(self.settings_scroll_handle.bounds().size.height);
+                (metrics, track_height_px, 0.0)
+            }
             PanelScrollbarKind::ChatTerminal => {
                 let (viewport_height, max_scroll, scroll_top) =
                     self.active_chat_terminal_scrollbar_metrics()?;
@@ -556,6 +565,7 @@ impl EditorView {
             PanelScrollbarKind::FileList => Some(self.active_file_list_scroll_handle()),
             PanelScrollbarKind::Info => Some(&self.info_panel_scroll_handle),
             PanelScrollbarKind::Outline => Some(&self.outline_panel_scroll_handle),
+            PanelScrollbarKind::Settings => Some(&self.settings_scroll_handle),
             PanelScrollbarKind::ChatTerminal => None,
         }
     }
@@ -956,7 +966,8 @@ impl EditorView {
             | PanelScrollbarKind::WorkspaceSearch
             | PanelScrollbarKind::FileList
             | PanelScrollbarKind::Info
-            | PanelScrollbarKind::Outline => {
+            | PanelScrollbarKind::Outline
+            | PanelScrollbarKind::Settings => {
                 if let Some(handle) = self.panel_scrollbar_handle(kind) {
                     let max_scroll = f32::from(handle.max_offset().height);
                     let scroll_top = scroll_top.clamp(0.0, max_scroll);

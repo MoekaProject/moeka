@@ -2917,6 +2917,7 @@ impl EditorView {
             style.ring.shadows(self.ui_scale),
         )
         .w(px(button_width))
+        .occlude()
         .group(id)
         .child(
             img(helpers::asset_image_source(icon_path))
@@ -2925,6 +2926,9 @@ impl EditorView {
                 .opacity(base_opacity)
                 .group_hover(id, move |icon| icon.opacity(hover_opacity)),
         )
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
         .on_click(cx.listener(move |this, _, _, cx| {
             cx.stop_propagation();
             on_click(this, cx);
@@ -3929,7 +3933,7 @@ impl Render for EditorView {
                         this.child(
                             div()
                                 .absolute()
-                                .left(px(handle_width / 2.0))
+                                .left(px(handle_width / 2.0 - hover_indicator_width))
                                 .top_0()
                                 .w(px(hover_indicator_width))
                                 .h_full()
@@ -4015,7 +4019,7 @@ impl Render for EditorView {
                             this.child(
                                 div()
                                     .absolute()
-                                    .left(px(handle_width / 2.0))
+                                    .left(px(handle_width / 2.0 - hover_indicator_width))
                                     .top_0()
                                     .w(px(hover_indicator_width))
                                     .h_full()
@@ -4092,7 +4096,7 @@ impl Render for EditorView {
                             this.child(
                                 div()
                                     .absolute()
-                                    .left(px(handle_width / 2.0))
+                                    .left(px(handle_width / 2.0 - hover_indicator_width))
                                     .top_0()
                                     .w(px(hover_indicator_width))
                                     .h_full()

@@ -365,6 +365,8 @@ impl EditorView {
 
     pub(crate) fn invalidate_active_file_panel_caches(&mut self) {
         self.invalidate_info_panel_cache();
+        self.outline_headings_cache_dirty.set(true);
+        self.invalidate_outline_layout_cache();
     }
 
     fn cached_info_panel_data(&mut self, cx: &mut Context<Self>) -> Option<Arc<InfoPanelData>> {

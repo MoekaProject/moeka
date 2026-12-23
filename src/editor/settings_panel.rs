@@ -214,106 +214,138 @@ impl EditorView {
             self.scaled(sps.settings_header_button_max_width_px),
         );
 
+        let settings_scrollbar = self.render_scrollbar_for_handle(
+            super::PanelScrollbarKind::Settings,
+            &self.settings_scroll_handle,
+            f32::from(self.settings_scroll_handle.bounds().size.height),
+            0.0,
+            self.scaled(self.styles.self_drawn.scrollbar.right_margin_px),
+            cx,
+        );
+
         div()
-            .id("settings-panel")
+            .id("settings-panel-container")
+            .relative()
             .flex_1()
             .min_h(px(0.0))
             .w_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.settings_scroll_handle)
-            .bg(bg)
-            .when(self.styles.editor_surface().is_rounded(), |this| {
-                let es = self.styles.editor_surface();
-                let inner_radius = (self.scaled(es.radius_px) - es.border_width_px).max(0.0);
-                this.rounded(px(inner_radius))
-            })
-            .text_size(px(self.scaled(self.styles.ui_font_size_px)))
-            .text_color(sps.settings_primary_text_color)
             .child(
                 div()
-                    .w(px(content_width))
-                    .flex_none()
-                    .max_w(px(self.scaled(self.styles.ui.spec.settings_max_width_px)))
-                    .mx_auto()
-                    .py(px(self.scaled(self.styles.ui.spec.settings_padding_y_px)))
-                    .px(px(self.scaled(self.styles.ui.spec.settings_padding_x_px)))
-                    .flex()
-                    .flex_col()
-                    .gap(px(self.scaled(self.styles.ui.spec.settings_section_gap_px)))
+                    .id("settings-panel")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .on_scroll_wheel(cx.listener(|this, _, _, cx| {
+                        this.reveal_panel_scrollbar(super::PanelScrollbarKind::Settings, cx);
+                    }))
+                    .track_scroll(&self.settings_scroll_handle)
+                    .bg(bg)
+                    .when(self.styles.editor_surface().is_rounded(), |this| {
+                        let es = self.styles.editor_surface();
+                        let inner_radius =
+                            (self.scaled(es.radius_px) - es.border_width_px).max(0.0);
+                        this.rounded(px(inner_radius))
+                    })
+                    .text_size(px(self.scaled(self.styles.ui_font_size_px)))
+                    .text_color(sps.settings_primary_text_color)
                     .child(
-                        settings_header_row(self.scaled(sps.settings_header_gap_px))
+                        div()
+                            .w(px(content_width))
+                            .flex_none()
+                            .max_w(px(self.scaled(self.styles.ui.spec.settings_max_width_px)))
+                            .mx_auto()
+                            .py(px(self.scaled(self.styles.ui.spec.settings_padding_y_px)))
+                            .px(px(self.scaled(self.styles.ui.spec.settings_padding_x_px)))
+                            .flex()
+                            .flex_col()
+                            .gap(px(self.scaled(self.styles.ui.spec.settings_section_gap_px)))
                             .child(
-                                div()
-                                    .debug_selector(|| "settings-header-title".into())
-                                    .flex_none()
-                                    .max_w_full()
-                                    .min_w(px(0.0))
-                                    .flex()
-                                    .items_end()
-                                    .gap(px(self.scaled(sps.settings_title_version_gap_px)))
+                                settings_header_row(self.scaled(sps.settings_header_gap_px))
                                     .child(
                                         div()
+                                            .debug_selector(|| "settings-header-title".into())
+                                            .flex_none()
+                                            .max_w_full()
                                             .min_w(px(0.0))
-                                            .overflow_hidden()
-                                            .truncate()
-                                            .whitespace_nowrap()
-                                            .text_size(px(
-                                                self.scaled(self.styles.ui_font_size_px + 9.0)
-                                            ))
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .text_color(sps.settings_primary_text_color)
-                                            .child(self.t(TextKey::SettingsPanelTitle)),
+                                            .flex()
+                                            .items_end()
+                                            .gap(px(self.scaled(sps.settings_title_version_gap_px)))
+                                            .child(
+                                                div()
+                                                    .min_w(px(0.0))
+                                                    .overflow_hidden()
+                                                    .truncate()
+                                                    .whitespace_nowrap()
+                                                    .text_size(px(self
+                                                        .scaled(self.styles.ui_font_size_px + 9.0)))
+                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                    .text_color(sps.settings_primary_text_color)
+                                                    .child(self.t(TextKey::SettingsPanelTitle)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_none()
+                                                    .mb(px(self.scaled(
+                                                        sps.settings_title_version_margin_bottom_px,
+                                                    )))
+                                                    .text_size(px(self.scaled(
+                                                        sps.settings_title_version_font_size_px,
+                                                    )))
+                                                    .text_color(
+                                                        sps.settings_title_version_text_color,
+                                                    )
+                                                    .child(version_label),
+                                            ),
                                     )
                                     .child(
-                                        div()
-                                            .flex_none()
-                                            .mb(px(self.scaled(
-                                                sps.settings_title_version_margin_bottom_px,
-                                            )))
-                                            .text_size(px(self
-                                                .scaled(sps.settings_title_version_font_size_px)))
-                                            .text_color(sps.settings_title_version_text_color)
-                                            .child(version_label),
+                                        settings_header_actions(
+                                            self.scaled(sps.settings_header_actions_gap_px),
+                                        )
+                                        .track_scroll(&self.settings_header_scroll_handle)
+                                        .when(crate::platform::capabilities::SELF_UPDATE, |this| {
+                                            this.child(self.render_settings_update_button(
+                                                button_max_width,
+                                                cx,
+                                            ))
+                                        })
+                                        .child(
+                                            self.render_settings_config_button(
+                                                button_max_width,
+                                                cx,
+                                            ),
+                                        )
+                                        .child(
+                                            self.render_settings_help_button(button_max_width, cx),
+                                        )
+                                        .child(
+                                            self.render_settings_site_button(button_max_width, cx),
+                                        ),
                                     ),
                             )
-                            .child(
-                                settings_header_actions(
-                                    self.scaled(sps.settings_header_actions_gap_px),
-                                )
-                                .track_scroll(&self.settings_header_scroll_handle)
-                                .when(crate::platform::capabilities::SELF_UPDATE, |this| {
-                                    this.child(
-                                        self.render_settings_update_button(button_max_width, cx),
-                                    )
-                                })
-                                .child(self.render_settings_config_button(button_max_width, cx))
-                                .child(self.render_settings_help_button(button_max_width, cx))
-                                .child(self.render_settings_site_button(button_max_width, cx)),
-                            ),
-                    )
-                    .child(self.render_theme_section(cx))
-                    .child(self.render_font_section(window, cx))
-                    .child(self.render_format_section(cx))
-                    .when(crate::platform::capabilities::CHILD_PROCESSES, |this| {
-                        this.child(self.render_terminal_settings_section(cx))
-                    })
-                    .child(self.render_attachment_settings_section(cx))
-                    .on_children_prepainted({
-                        let pending = self.pending_settings_section.clone();
-                        let scroll = self.settings_scroll_handle.clone();
-                        let editor_id = cx.entity_id();
-                        move |bounds: Vec<gpui::Bounds<gpui::Pixels>>, _, cx| {
-                            if let Some(section) = pending.take()
-                                && let Some(target) = bounds.get(section.child_index())
-                            {
-                                let delta = target.top() - scroll.bounds().top();
-                                let offset = scroll.offset();
-                                scroll.set_offset(gpui::point(offset.x, offset.y - delta));
-                                cx.notify(editor_id);
-                            }
-                        }
-                    }),
+                            .child(self.render_theme_section(cx))
+                            .child(self.render_font_section(window, cx))
+                            .child(self.render_format_section(cx))
+                            .when(crate::platform::capabilities::CHILD_PROCESSES, |this| {
+                                this.child(self.render_terminal_settings_section(cx))
+                            })
+                            .child(self.render_attachment_settings_section(cx))
+                            .on_children_prepainted({
+                                let pending = self.pending_settings_section.clone();
+                                let scroll = self.settings_scroll_handle.clone();
+                                let editor_id = cx.entity_id();
+                                move |bounds: Vec<gpui::Bounds<gpui::Pixels>>, _, cx| {
+                                    if let Some(section) = pending.take()
+                                        && let Some(target) = bounds.get(section.child_index())
+                                    {
+                                        let delta = target.top() - scroll.bounds().top();
+                                        let offset = scroll.offset();
+                                        scroll.set_offset(gpui::point(offset.x, offset.y - delta));
+                                        cx.notify(editor_id);
+                                    }
+                                }
+                            }),
+                    ),
             )
+            .when_some(settings_scrollbar, |this, scrollbar| this.child(scrollbar))
             .into_any_element()
     }
 

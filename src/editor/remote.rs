@@ -7239,30 +7239,59 @@ impl EditorView {
             .flex_col()
             .relative()
             .bg(ss.sidebar_bg)
+            .when(
+                !self.sidebar_resizing
+                    && (!self.styles.editor_surface().is_rounded()
+                        || self.file_list_visible
+                        || self.workspace_search_visible),
+                |this| {
+                    this.border_r(px(ss.sidebar_resize_indicator_width_px))
+                        .border_color(ss.sidebar_resize_indicator_color)
+                },
+            )
             .child(top_spacer)
             .child(self.render_sidebar_filter(cx))
             .child(starred_section)
             .child(self.render_workspace_roots(cx))
-            .child(
+            .child({
+                let sidebar_scrollbar = self.render_scrollbar_for_handle(
+                    PanelScrollbarKind::Sidebar,
+                    &scroll,
+                    self.sidebar_scrollbar_track_height(),
+                    0.0,
+                    self.scaled(self.styles.self_drawn.scrollbar.right_margin_px),
+                    cx,
+                );
                 div()
-                    .id("remote-tree")
+                    .relative()
                     .flex_1()
                     .min_h(px(0.0))
-                    .overflow_y_scroll()
-                    .track_scroll(&scroll)
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
-                            this.open_workspace_resource_context_menu(
-                                root.clone(),
-                                event,
-                                window,
-                                cx,
-                            );
-                        }),
+                    .child(
+                        div()
+                            .id("remote-tree")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .on_scroll_wheel(cx.listener(|this, _, _, cx| {
+                                this.reveal_panel_scrollbar(PanelScrollbarKind::Sidebar, cx);
+                            }))
+                            .track_scroll(&scroll)
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(
+                                    move |this, event: &gpui::MouseDownEvent, window, cx| {
+                                        this.open_workspace_resource_context_menu(
+                                            root.clone(),
+                                            event,
+                                            window,
+                                            cx,
+                                        );
+                                    },
+                                ),
+                            )
+                            .children(list),
                     )
-                    .children(list),
-            )
+                    .when_some(sidebar_scrollbar, |this, scrollbar| this.child(scrollbar))
+            })
             .child(self.render_sidebar_settings_item(cx))
             .into_any_element()
     }
