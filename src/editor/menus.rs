@@ -3553,7 +3553,6 @@ impl EditorView {
             .filter(|name| !name.is_empty())
             .unwrap_or("image")
             .to_string();
-        #[cfg(target_os = "macos")]
         let directory = file
             .as_deref()
             .and_then(Path::parent)
@@ -3574,7 +3573,9 @@ impl EditorView {
             #[cfg(not(target_os = "macos"))]
             let destination = cx
                 .background_executor()
-                .spawn(async move { helpers::save_file_blocking(&default_name, &title) })
+                .spawn(async move {
+                    helpers::save_file_blocking(&default_name, &title, Some(&directory))
+                })
                 .await;
             let Some(destination) = destination else {
                 return;

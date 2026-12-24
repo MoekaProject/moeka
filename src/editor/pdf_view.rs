@@ -792,12 +792,12 @@ impl PdfView {
                         receiver.await??
                     };
                     #[cfg(not(target_os = "macos"))]
-                    let path =
-                        cx.background_executor()
-                            .spawn(async move {
-                                super::helpers::save_file_blocking(&default_name, &title)
-                            })
-                            .await;
+                    let path = cx
+                        .background_executor()
+                        .spawn(async move {
+                            super::helpers::save_file_blocking(&default_name, &title, None)
+                        })
+                        .await;
                     let Some(path) = path else {
                         return Ok(());
                     };

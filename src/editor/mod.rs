@@ -6936,9 +6936,9 @@ impl EditorView {
                         #[cfg(not(target_os = "macos"))]
                         let maybe_path = cx
                             .background_executor()
-                            .spawn(
-                                async move { helpers::save_file_blocking(&default_name, &title) },
-                            )
+                            .spawn(async move {
+                                helpers::save_file_blocking(&default_name, &title, None)
+                            })
                             .await;
                         let Some(path) = maybe_path else {
                             this.update(cx, |editor, cx| {

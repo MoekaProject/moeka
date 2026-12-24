@@ -2142,6 +2142,7 @@ mod tests {
                         anchor: 4,
                     };
                     editor.reparse();
+                    window.focus(&editor.focus_handle);
                     editor.on_tab(&Tab, window, cx);
                     let indent = editor.current_indent_text();
                     assert_eq!(

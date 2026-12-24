@@ -1318,9 +1318,16 @@ mod tests {
                 .debug_bounds("tab-bar-minimap-toggle")
                 .expect("minimap button");
             let click = |cx: &mut gpui::VisualTestContext| {
+                let position = button.center();
                 cx.simulate_event(MouseDownEvent {
                     button: MouseButton::Left,
-                    position: button.center(),
+                    position,
+                    click_count: 1,
+                    ..Default::default()
+                });
+                cx.simulate_event(MouseUpEvent {
+                    button: MouseButton::Left,
+                    position,
                     click_count: 1,
                     ..Default::default()
                 });

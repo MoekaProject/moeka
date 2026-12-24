@@ -971,7 +971,7 @@ mod tests {
             });
         });
         cx.run_until_parked();
-        cx.simulate_keystrokes("end enter");
+        cx.simulate_keystrokes("down down enter");
         cx.run_until_parked();
         cx.update(|_, cx| {
             let editor = editor.read(cx);
