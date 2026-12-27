@@ -7748,12 +7748,57 @@ impl EditorView {
         self.scroll_to_cursor();
     }
 
+    fn rich_text_wrapped_selection_text(&self, range: Range<usize>) -> String {
+        let raw = self.buffer.text()[range.clone()].to_string();
+        if self.source_mode || !self.active_tab_uses_markdown_editor() {
+            return raw;
+        }
+        let (start_line, _) = self.buffer.offset_to_line_col(range.start);
+        let (end_line, _) = self.buffer.offset_to_line_col(range.end);
+        if start_line != end_line {
+            return raw;
+        }
+        let Some(dec) = self.decorations.get(start_line) else {
+            return raw;
+        };
+        let line_start = self.buffer.line_start(start_line);
+        let rel_start = range.start.saturating_sub(line_start);
+        let rel_end = range.end.saturating_sub(line_start);
+        let line_text = self.buffer.line_content(start_line);
+        let mut prefix = String::new();
+        let mut suffix = String::new();
+        for span in &dec.inline_spans {
+            if rel_start < span.range.start || rel_end > span.range.end {
+                continue;
+            }
+            if rel_start == span.range.start && rel_end == span.range.end {
+                continue;
+            }
+            let (open, close) = match span.kind {
+                crate::markdown::InlineKind::Bold => ("**", "**"),
+                crate::markdown::InlineKind::Italic => ("*", "*"),
+                crate::markdown::InlineKind::InlineCode => ("`", "`"),
+                crate::markdown::InlineKind::Strikethrough => ("~~", "~~"),
+                crate::markdown::InlineKind::Underline => ("<u>", "</u>"),
+                _ => continue,
+            };
+            let _ = line_text;
+            prefix.push_str(open);
+            suffix.insert_str(0, close);
+        }
+        if prefix.is_empty() && suffix.is_empty() {
+            raw
+        } else {
+            format!("{prefix}{raw}{suffix}")
+        }
+    }
+
     fn multi_cursor_selected_texts(&self) -> Vec<String> {
         self.cursor_states_with_primary_flag()
             .into_iter()
             .filter_map(|(cursor, _)| {
                 let range = cursor.selection_range();
-                (!range.is_empty()).then(|| self.buffer.text()[range].to_string())
+                (!range.is_empty()).then(|| self.rich_text_wrapped_selection_text(range))
             })
             .collect()
     }

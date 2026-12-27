@@ -1009,7 +1009,7 @@ impl EditorView {
         let tab_file_kind = self.tabs[index].file_kind.clone();
         let tab_path = self.tabs[index].path.clone();
         let tab_left_aligned = self.tabs[index].editor_left_aligned;
-        let tab_source_mode = self.tabs[index].source_mode;
+        let tab_source_mode = self.app_settings.default_source_mode;
         let tab_source_word_wrap = self.tabs[index].source_word_wrap;
         let tab_reading_mode = self.tabs[index].reading_mode && !tab_source_mode;
         let switching_tabs = self.active_tab_id.as_deref() != Some(tab_id.as_str());

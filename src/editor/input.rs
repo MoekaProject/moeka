@@ -2193,7 +2193,7 @@ impl EditorView {
                     }
                 }
 
-                if also_select_desc {
+                if also_select_desc && url_sr.is_some() {
                     let desc_abs_start = line_start + span.range.start;
                     let desc_abs_end = line_start + span.range.end;
                     let came_from_outside_desc =

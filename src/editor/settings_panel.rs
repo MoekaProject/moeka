@@ -537,6 +537,59 @@ impl EditorView {
                 self.styles.ui.space(crate::style::SpaceStep::Three),
             )))
             .child(self.render_section_heading(self.t(TextKey::FormatSection)))
+            .child({
+                use crate::style::{ControlState, GroupPosition, Orientation};
+                let is_source = self.app_settings.default_source_mode;
+                let (label, rich_label, markdown_label) = match self.ui_language {
+                    crate::i18n::UiLanguage::ChineseSimplified => {
+                        ("编辑模式", "富文本模式", "Markdown 模式")
+                    }
+                    crate::i18n::UiLanguage::ChineseTraditional => {
+                        ("編輯模式", "富文本模式", "Markdown 模式")
+                    }
+                    _ => ("Editing Mode", "Rich Text Mode", "Markdown Mode"),
+                };
+                let style = self.styles.editor_theme_toggle();
+                let options = [(rich_label, false), (markdown_label, true)];
+                let control =
+                    crate::ui::button::toggle_group(self.styles.segmented_group(), self.ui_scale)
+                        .children(options.into_iter().enumerate().map(
+                            |(index, (text, target_source))| {
+                                crate::ui::button::focusable_toggle_segment(
+                                    ("settings-editing-mode", index),
+                                    style,
+                                    ControlState {
+                                        selected: is_source == target_source,
+                                        ..Default::default()
+                                    },
+                                    GroupPosition {
+                                        orientation: Orientation::Horizontal,
+                                        first: index == 0,
+                                        last: index + 1 == 2,
+                                    },
+                                    self.ui_scale,
+                                )
+                                .child(text)
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.app_settings.default_source_mode = target_source;
+                                        for tab in &mut this.tabs {
+                                            tab.source_mode = target_source;
+                                        }
+                                        this.app_settings.save();
+                                        let mode = if target_source {
+                                            super::DocumentMode::Source
+                                        } else {
+                                            super::DocumentMode::Edit
+                                        };
+                                        this.set_document_mode(mode, cx);
+                                    },
+                                ))
+                            },
+                        ))
+                        .into_any_element();
+                self.render_attachment_settings_row(label, control)
+            })
             .child(self.render_editor_display_options(cx))
             .child(self.render_picker_row(
                 self.t(TextKey::DateTimeFormat),

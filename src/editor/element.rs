@@ -10545,19 +10545,63 @@ impl EditorElement {
                         }
 
                         // Render ALL visual rows of the table block
-                        for vi in 0..layout.visual_row_count {
-                            let row_y = table_top + layout.row_heights.iter().take(vi).sum::<f32>();
+                        let header_h = layout.row_heights.first().copied().unwrap_or(line_height);
+                        let table_bottom = table_top + layout.total_height;
+                        let is_sticky_header = table_top < origin_y
+                            && table_bottom > origin_y + header_h
+                            && layout.visual_row_count > 1;
+                        let sticky_header_y = if is_sticky_header {
+                            origin_y.min(table_bottom - header_h)
+                        } else {
+                            table_top
+                        };
+                        let row_order: Vec<usize> = if is_sticky_header {
+                            (1..layout.visual_row_count)
+                                .chain(std::iter::once(0))
+                                .collect()
+                        } else {
+                            (0..layout.visual_row_count).collect()
+                        };
+                        for vi in row_order {
+                            let is_pinned_header = is_sticky_header && vi == 0;
+                            let row_y = if is_pinned_header {
+                                sticky_header_y
+                            } else {
+                                table_top + layout.row_heights.iter().take(vi).sum::<f32>()
+                            };
                             let row_h = layout.row_heights.get(vi).copied().unwrap_or(line_height);
+                            if is_sticky_header
+                                && !is_pinned_header
+                                && row_y + row_h <= sticky_header_y + header_h
+                            {
+                                continue;
+                            }
 
                             // Header background
                             if layout.is_header.get(vi).copied().unwrap_or(false) {
+                                let header_bg = if is_pinned_header {
+                                    let mut bg = table_styles.table_header_bg;
+                                    bg.a = 1.0;
+                                    bg
+                                } else {
+                                    table_styles.table_header_bg
+                                };
                                 table_bgs.push(fill(
                                     Bounds::new(
                                         point(px(table_left), px(row_y)),
                                         size(px(table_width), px(row_h)),
                                     ),
-                                    table_styles.table_header_bg,
+                                    header_bg,
                                 ));
+                                if is_pinned_header {
+                                    table_borders.push(fill(
+                                        Bounds::new(
+                                            point(px(table_left), px(row_y + row_h - border_w)),
+                                            size(px(table_width), px(border_w)),
+                                        ),
+                                        border_color,
+                                    ));
+                                }
                             }
 
                             let border_selection =

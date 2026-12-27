@@ -8,7 +8,13 @@ pub(crate) fn status_bar(style: StatusBarStyle, scale: f32, padding_left_px: f32
         .flex_none()
         .flex()
         .items_center()
-        .pl(px((padding_left_px + style.edge_padding_x_px) * scale))
+        .pl(px((padding_left_px
+            + if style.floating_items {
+                0.0
+            } else {
+                style.edge_padding_x_px
+            })
+            * scale))
         .pr(px(style.edge_padding_x_px * scale))
         .when(style.bottom_padding_px > 0.0, |this| {
             this.pb(px(style.bottom_padding_px * scale))

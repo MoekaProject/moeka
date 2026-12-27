@@ -182,6 +182,8 @@ pub(crate) struct AppSettings {
     pub highlight_line_background: bool,
     #[serde(default)]
     pub default_left_align: bool,
+    #[serde(default)]
+    pub default_source_mode: bool,
     #[serde(default = "default_simple_mode")]
     pub simple_mode: bool,
     #[serde(default)]
@@ -416,6 +418,7 @@ impl Default for AppSettings {
             show_whitespace: default_show_whitespace(),
             highlight_line_background: default_highlight_line_background(),
             default_left_align: false,
+            default_source_mode: false,
             simple_mode: default_simple_mode(),
             auto_save: false,
             auto_pairing: default_auto_pairing(),

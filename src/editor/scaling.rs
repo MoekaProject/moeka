@@ -2100,6 +2100,14 @@ impl EditorView {
         self.source_mode = mode == DocumentMode::Source;
         // Keep the saved alignment preference untouched. Source presentation
         // forces left alignment independently and releases it on exit.
+        if mode != DocumentMode::Reading {
+            let source_mode = mode == DocumentMode::Source;
+            self.app_settings.default_source_mode = source_mode;
+            for tab in &mut self.tabs {
+                tab.source_mode = source_mode;
+            }
+            self.app_settings.save();
+        }
         if let Some(index) = self.active_tab_index() {
             self.tabs[index].reading_mode = self.reading_mode;
             self.tabs[index].source_mode = self.source_mode;
