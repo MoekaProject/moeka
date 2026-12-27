@@ -10,7 +10,16 @@ pub(crate) fn swatch(style: DecorationStyle, scale: f32) -> Div {
         .border_color(style.border)
 }
 
+#[cfg(test)]
 pub(crate) fn ellipsis(style: EllipsisStyle, scale: f32) -> Div {
+    ellipsis_with_hover(style, scale, None)
+}
+
+pub(crate) fn ellipsis_with_hover(
+    style: EllipsisStyle,
+    scale: f32,
+    hover: Option<(SharedString, gpui::Hsla)>,
+) -> Div {
     div()
         .flex()
         .gap(px(style.gap_px * scale))
@@ -19,6 +28,9 @@ pub(crate) fn ellipsis(style: EllipsisStyle, scale: f32) -> Div {
                 .size(px(style.dot_size_px * scale))
                 .rounded_full()
                 .bg(style.color)
+                .when_some(hover.clone(), |dot, (group, color)| {
+                    dot.group_hover(group, move |style| style.bg(color))
+                })
         }))
 }
 

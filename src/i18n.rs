@@ -396,64 +396,64 @@ pub(crate) fn translate(language: UiLanguage, key: TextKey) -> &'static str {
 pub(crate) fn document_mode_tooltip(language: UiLanguage, mode: &str) -> &'static str {
     match language {
         UiLanguage::English => match mode {
-            "reading" => "Reading mode (Left / right click to switch)",
+            "reading" => "Rich text editing mode (Left / right click to switch)",
             "source" => "Source mode (Left / right click to switch)",
-            _ => "Editing mode (Left / right click to switch)",
+            _ => "Markdown editing mode (Left / right click to switch)",
         },
         UiLanguage::ChineseSimplified => match mode {
-            "reading" => "阅读模式（左键 / 右键切换）",
+            "reading" => "富文本编辑模式（左键 / 右键切换）",
             "source" => "源码模式（左键 / 右键切换）",
-            _ => "编辑模式（左键 / 右键切换）",
+            _ => "Markdown 编辑模式（左键 / 右键切换）",
         },
         UiLanguage::ChineseTraditional => match mode {
-            "reading" => "閱讀模式（左鍵 / 右鍵切換）",
+            "reading" => "富文字編輯模式（左鍵 / 右鍵切換）",
             "source" => "原始碼模式（左鍵 / 右鍵切換）",
-            _ => "編輯模式（左鍵 / 右鍵切換）",
+            _ => "Markdown 編輯模式（左鍵 / 右鍵切換）",
         },
         UiLanguage::Japanese => match mode {
-            "reading" => "閲覧モード（左クリック / 右クリックで切替）",
+            "reading" => "リッチテキスト編集モード（左クリック / 右クリックで切替）",
             "source" => "ソースモード（左クリック / 右クリックで切替）",
-            _ => "編集モード（左クリック / 右クリックで切替）",
+            _ => "Markdown 編集モード（左クリック / 右クリックで切替）",
         },
         UiLanguage::Korean => match mode {
-            "reading" => "읽기 모드 (왼쪽 / 오른쪽 클릭으로 전환)",
+            "reading" => "서식 편집 모드 (왼쪽 / 오른쪽 클릭으로 전환)",
             "source" => "소스 모드 (왼쪽 / 오른쪽 클릭으로 전환)",
-            _ => "편집 모드 (왼쪽 / 오른쪽 클릭으로 전환)",
+            _ => "Markdown 편집 모드 (왼쪽 / 오른쪽 클릭으로 전환)",
         },
         UiLanguage::French => match mode {
-            "reading" => "Mode lecture (Clic gauche / droit pour changer)",
+            "reading" => "Mode édition enrichie (Clic gauche / droit pour changer)",
             "source" => "Mode source (Clic gauche / droit pour changer)",
-            _ => "Mode édition (Clic gauche / droit pour changer)",
+            _ => "Mode édition Markdown (Clic gauche / droit pour changer)",
         },
         UiLanguage::German => match mode {
-            "reading" => "Lesemodus (Links- / Rechtsklick zum Wechseln)",
+            "reading" => "Rich-Text-Bearbeitungsmodus (Links- / Rechtsklick zum Wechseln)",
             "source" => "Quelltextmodus (Links- / Rechtsklick zum Wechseln)",
-            _ => "Bearbeitungsmodus (Links- / Rechtsklick zum Wechseln)",
+            _ => "Markdown-Bearbeitungsmodus (Links- / Rechtsklick zum Wechseln)",
         },
         UiLanguage::Spanish => match mode {
-            "reading" => "Modo lectura (Clic izquierdo / derecho para cambiar)",
+            "reading" => "Modo edición enriquecida (Clic izquierdo / derecho para cambiar)",
             "source" => "Modo fuente (Clic izquierdo / derecho para cambiar)",
-            _ => "Modo edición (Clic izquierdo / derecho para cambiar)",
+            _ => "Modo edición Markdown (Clic izquierdo / derecho para cambiar)",
         },
         UiLanguage::Portuguese => match mode {
-            "reading" => "Modo de leitura (Clique esquerdo / direito para alternar)",
+            "reading" => "Modo de edição rica (Clique esquerdo / direito para alternar)",
             "source" => "Modo fonte (Clique esquerdo / direito para alternar)",
-            _ => "Modo de edição (Clique esquerdo / direito para alternar)",
+            _ => "Modo de edição Markdown (Clique esquerdo / direito para alternar)",
         },
         UiLanguage::Russian => match mode {
-            "reading" => "Режим чтения (Переключение левой / правой кнопкой)",
+            "reading" => "Режим форматированного текста (Переключение левой / правой кнопкой)",
             "source" => "Режим исходника (Переключение левой / правой кнопкой)",
-            _ => "Режим редактирования (Переключение левой / правой кнопкой)",
+            _ => "Режим редактирования Markdown (Переключение левой / правой кнопкой)",
         },
         UiLanguage::Arabic => match mode {
-            "reading" => "وضع القراءة (التبديل بالنقر الأيسر / الأيمن)",
+            "reading" => "وضع تحرير النص المنسق (التبديل بالنقر الأيسر / الأيمن)",
             "source" => "وضع المصدر (التبديل بالنقر الأيسر / الأيمن)",
-            _ => "وضع التحرير (التبديل بالنقر الأيسر / الأيمن)",
+            _ => "وضع تحرير Markdown (التبديل بالنقر الأيسر / الأيمن)",
         },
         UiLanguage::Hindi => match mode {
-            "reading" => "पठन मोड (बाएँ / दाएँ क्लिक से बदलें)",
+            "reading" => "रिच टेक्स्ट संपादन मोड (बाएँ / दाएँ क्लिक से बदलें)",
             "source" => "स्रोत मोड (बाएँ / दाएँ क्लिक से बदलें)",
-            _ => "संपादन मोड (बाएँ / दाएँ क्लिक से बदलें)",
+            _ => "Markdown संपादन मोड (बाएँ / दाएँ क्लिक से बदलें)",
         },
     }
 }
@@ -493,16 +493,16 @@ fn document_mode_tooltips_describe_the_current_mode_and_both_mouse_buttons() {
         (
             UiLanguage::English,
             [
-                "Editing mode (Left / right click to switch)",
-                "Reading mode (Left / right click to switch)",
+                "Markdown editing mode (Left / right click to switch)",
+                "Rich text editing mode (Left / right click to switch)",
                 "Source mode (Left / right click to switch)",
             ],
         ),
         (
             UiLanguage::ChineseSimplified,
             [
-                "编辑模式（左键 / 右键切换）",
-                "阅读模式（左键 / 右键切换）",
+                "Markdown 编辑模式（左键 / 右键切换）",
+                "富文本编辑模式（左键 / 右键切换）",
                 "源码模式（左键 / 右键切换）",
             ],
         ),

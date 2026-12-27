@@ -6149,7 +6149,15 @@ impl Styles {
             scale_border: true,
             scale_shadow: false,
             opacity,
-            shadow: self.ui.small_shadow.clone(),
+            shadow: ShadowStyle {
+                layers: vec![ShadowLayer {
+                    color: crate::theme::ui_shadow_color(0.05),
+                    x_px: 0.0,
+                    y_px: 1.0,
+                    blur_px: 4.0,
+                    spread_px: 0.0,
+                }],
+            },
             specular_highlight: gpui::transparent_black(),
         }
     }

@@ -14778,6 +14778,37 @@ impl EditorElement {
             editor.format_line_areas = format_line_areas_local.clone();
             editor.format_trigger_areas = format_trigger_areas_local.clone();
             editor.line_format_toolbar_geometries = line_format_toolbar_geometries_local.clone();
+            let inline_viewport = bounds.intersect(&window.content_mask().bounds);
+            let mut inline_selection_bounds: Option<Bounds<Pixels>> = None;
+            let mut include_selection_quad = |quad_bounds: Bounds<Pixels>, clip: Bounds<Pixels>| {
+                let visible = quad_bounds.intersect(&clip).intersect(&inline_viewport);
+                if f32::from(visible.size.width) > 0.0 && f32::from(visible.size.height) > 0.0 {
+                    inline_selection_bounds = Some(match inline_selection_bounds {
+                        Some(acc) => acc.union(&visible),
+                        None => visible,
+                    });
+                }
+            };
+            for quad in &selection_quads {
+                include_selection_quad(quad.bounds, inline_viewport);
+            }
+            for (clip_bounds, quads) in &clipped_table_selections {
+                for quad in quads {
+                    include_selection_quad(quad.bounds, *clip_bounds);
+                }
+            }
+            for (clip_bounds, quads) in &clipped_code_block_selections {
+                for quad in quads {
+                    include_selection_quad(quad.bounds, *clip_bounds);
+                }
+            }
+            editor.inline_format_toolbar_geometry =
+                inline_selection_bounds.map(|selection_bounds| {
+                    selection_toolbar::InlineFormatToolbarGeometry {
+                        viewport: inline_viewport,
+                        selection_bounds,
+                    }
+                });
             editor.image_edit_areas = image_edit_hit_areas_local.clone();
             editor.last_editor_left = editor_left;
             editor.last_editor_width = editor_width;

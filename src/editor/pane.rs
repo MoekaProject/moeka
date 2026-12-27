@@ -545,6 +545,28 @@ pane_state! {
     (format_trigger_line, Option<usize>, None),
     (line_format_toolbar_line, Option<usize>, None),
     (line_format_toolbar_bounds, Option<Bounds<Pixels>>, None),
+    (
+        line_format_toolbar_pinned_origin,
+        Option<(usize, Point<Pixels>)>,
+        None
+    ),
+    (
+        inline_format_toolbar_geometry,
+        Option<selection_toolbar::InlineFormatToolbarGeometry>,
+        None
+    ),
+    (inline_format_toolbar_bounds, Option<Bounds<Pixels>>, None),
+    (
+        inline_format_toolbar_pinned_origin,
+        Option<(Point<Pixels>, f32)>,
+        None
+    ),
+    (inline_format_toolbar_menu_open, bool, false),
+    (
+        inline_format_toolbar_dismissed_selection,
+        Option<(usize, usize)>,
+        None
+    ),
     (line_format_toolbar_hovered, bool, false),
     (line_format_toolbar_opacity, f32, 0.0),
     (line_format_toolbar_opacity_target, f32, 0.0),

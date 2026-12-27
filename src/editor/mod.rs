@@ -2596,6 +2596,13 @@ pub struct EditorView {
     pub(crate) format_trigger_line: Option<usize>,
     pub(crate) line_format_toolbar_line: Option<usize>,
     pub(crate) line_format_toolbar_bounds: Option<Bounds<Pixels>>,
+    pub(crate) line_format_toolbar_pinned_origin: Option<(usize, Point<Pixels>)>,
+    pub(crate) inline_format_toolbar_geometry:
+        Option<selection_toolbar::InlineFormatToolbarGeometry>,
+    pub(crate) inline_format_toolbar_bounds: Option<Bounds<Pixels>>,
+    pub(crate) inline_format_toolbar_pinned_origin: Option<(Point<Pixels>, f32)>,
+    pub(crate) inline_format_toolbar_menu_open: bool,
+    pub(crate) inline_format_toolbar_dismissed_selection: Option<(usize, usize)>,
     pub(crate) line_format_toolbar_hovered: bool,
     pub(crate) line_format_toolbar_opacity: f32,
     pub(crate) line_format_toolbar_opacity_target: f32,
@@ -3453,6 +3460,12 @@ impl EditorView {
             format_trigger_line: None,
             line_format_toolbar_line: None,
             line_format_toolbar_bounds: None,
+            line_format_toolbar_pinned_origin: None,
+            inline_format_toolbar_geometry: None,
+            inline_format_toolbar_bounds: None,
+            inline_format_toolbar_pinned_origin: None,
+            inline_format_toolbar_menu_open: false,
+            inline_format_toolbar_dismissed_selection: None,
             line_format_toolbar_hovered: false,
             line_format_toolbar_opacity: 0.0,
             line_format_toolbar_opacity_target: 0.0,
@@ -9699,7 +9712,7 @@ impl EditorView {
         )
     }
 
-    pub(crate) fn begin_content_edit(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn begin_content_edit(&mut self, _cx: &mut Context<Self>) -> bool {
         if self.line_diff_selection.is_some() {
             return false;
         }
@@ -9707,9 +9720,6 @@ impl EditorView {
             return false;
         }
         self.minimap_state.cancel_drag();
-        if self.reading_mode {
-            self.set_document_mode(DocumentMode::Edit, cx);
-        }
         self.reconcile_folded_cursors();
         self.clip_folded_selections_for_edit();
         self.capture_typing_scroll_guard();
@@ -14281,8 +14291,8 @@ impl EditorView {
     }
 }
 
-fn editor_is_read_only(embedded_read_only: bool, reading_mode: bool) -> bool {
-    embedded_read_only || reading_mode
+fn editor_is_read_only(embedded_read_only: bool, _reading_mode: bool) -> bool {
+    embedded_read_only
 }
 
 fn editor_can_start_content_edit(embedded_read_only: bool, supports_text_buffer: bool) -> bool {
@@ -15239,8 +15249,8 @@ mod tests {
     }
 
     #[test]
-    fn reading_mode_is_read_only_and_keeps_markdown_syntax_folded() {
-        assert!(editor_is_read_only(false, true));
+    fn reading_mode_is_editable_and_keeps_markdown_syntax_folded() {
+        assert!(!editor_is_read_only(false, true));
         assert!(!markdown_syntax_expansion_allowed(false, true));
 
         assert!(editor_is_read_only(true, false));

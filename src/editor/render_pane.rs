@@ -768,10 +768,17 @@ impl EditorView {
                         this.child(overlay)
                     })
                     .when(renders_document, |this| {
-                        // The line toolbar clips to the editor viewport because
-                        // deferred draws lose ancestor masks.
+                        // The floating toolbars clip to the editor viewport
+                        // because deferred draws lose ancestor masks.
                         this.child(
                             deferred(selection_toolbar::LineFormatToolbarElement {
+                                editor: cx.entity().clone(),
+                                pane_id,
+                            })
+                            .with_priority(1),
+                        )
+                        .child(
+                            deferred(selection_toolbar::InlineFormatToolbarElement {
                                 editor: cx.entity().clone(),
                                 pane_id,
                             })

@@ -1063,6 +1063,13 @@ impl EditorView {
         if self.cancel_line_drag(cx) {
             return;
         }
+        if self.line_format_toolbar_line.is_some() {
+            self.dismiss_line_format_toolbar(cx);
+            return;
+        }
+        if self.dismiss_inline_format_toolbar(cx) {
+            return;
+        }
         if self.preview_overlay.is_some() {
             self.close_preview_overlay();
             cx.notify();

@@ -327,6 +327,41 @@ impl DropIndicatorControl {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct InlineFormatToolbarGeometry {
+    pub(crate) viewport: Bounds<Pixels>,
+    pub(crate) selection_bounds: Bounds<Pixels>,
+}
+
+impl InlineFormatToolbarGeometry {
+    pub(crate) fn toolbar_origin(
+        &self,
+        measured: Size<Pixels>,
+        margin: Pixels,
+        gap: Pixels,
+    ) -> Option<Point<Pixels>> {
+        if !positive_bounds(Bounds::new(point(px(0.0), px(0.0)), measured))
+            || measured.width + margin * 2.0 > self.viewport.size.width
+            || measured.height + margin * 2.0 > self.viewport.size.height
+        {
+            return None;
+        }
+        let left = self.viewport.left() + margin;
+        let right = self.viewport.right() - margin - measured.width;
+        let x = (self.selection_bounds.center().x - measured.width * 0.5).clamp(left, right);
+        let above = self.selection_bounds.top() - gap - measured.height;
+        let below = self.selection_bounds.bottom() + gap;
+        let y = if above >= self.viewport.top() + margin {
+            above
+        } else if below + measured.height <= self.viewport.bottom() - margin {
+            below
+        } else {
+            self.viewport.top() + margin
+        };
+        Some(point(x, y))
+    }
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct LineFormatToolbarGeometry {
     pub(crate) line: usize,
     pub(crate) viewport: Bounds<Pixels>,

@@ -1089,7 +1089,9 @@ impl gpui::Element for SelectionToolbarHoverRegion {
                             this.table_size_hover = None;
                             cx.notify();
                         }
-                    } else if matches!(kind, ContextMenuKind::FormatHeading) {
+                    } else if matches!(kind, ContextMenuKind::FormatHeading)
+                        && region != "inline-heading-trigger"
+                    {
                         this.schedule_selection_toolbar_menu(region, kind.clone(), bounds, cx);
                     } else {
                         this.cancel_selection_toolbar_menu_open(region);
@@ -1140,7 +1142,7 @@ impl FormatToolbarMetrics {
     }
 }
 
-fn format_toolbar_layout(metrics: FormatToolbarMetrics) -> ([Vec<FormatToolbarEntry>; 3], f32) {
+fn format_toolbar_layout(metrics: FormatToolbarMetrics) -> ([Vec<FormatToolbarEntry>; 2], f32) {
     use FormatToolbarEntry::MoreMenu;
 
     let hint = crate::editor::shortcut::hint;
@@ -1188,39 +1190,6 @@ fn format_toolbar_layout(metrics: FormatToolbarMetrics) -> ([Vec<FormatToolbarEn
     ];
     let second_row = vec![
         action(
-            FormatMenuAction::Bold,
-            FMT_BOLD_SVG,
-            Some(hint("secondary-b")),
-        ),
-        action(
-            FormatMenuAction::Italic,
-            FMT_ITALIC_SVG,
-            Some(hint("secondary-i")),
-        ),
-        action(
-            FormatMenuAction::Strikethrough,
-            FMT_STRIKETHROUGH_SVG,
-            Some(hint("secondary-shift-x")),
-        ),
-        action(
-            FormatMenuAction::Underline,
-            FMT_UNDERLINE_SVG,
-            Some(hint("secondary-u")),
-        ),
-        action(
-            FormatMenuAction::InlineCode,
-            FMT_INLINE_CODE_SVG,
-            Some(hint("secondary-e")),
-        ),
-        action(
-            FormatMenuAction::Link,
-            FMT_LINK_SVG,
-            Some(hint("secondary-k")),
-        ),
-        action(FormatMenuAction::Image, FMT_IMAGE_SVG, None),
-    ];
-    let third_row = vec![
-        action(
             FormatMenuAction::Todo,
             FMT_TODO_SVG,
             Some(hint("secondary-alt-enter")),
@@ -1241,19 +1210,140 @@ fn format_toolbar_layout(metrics: FormatToolbarMetrics) -> ([Vec<FormatToolbarEn
             Some(hint("secondary-alt-q")),
         ),
         action(
-            FormatMenuAction::Table,
-            FMT_TABLE_SVG,
-            Some(hint("secondary-alt-t")),
-        ),
-        action(
             FormatMenuAction::CodeBlock,
             FMT_CODE_SVG,
             Some(hint("secondary-alt-c")),
         ),
+        action(
+            FormatMenuAction::Table,
+            FMT_TABLE_SVG,
+            Some(hint("secondary-alt-t")),
+        ),
         MoreMenu,
     ];
-    let width = metrics.width(&second_row);
-    ([first_row, second_row, third_row], width)
+    let width = metrics.width(&first_row);
+    ([first_row, second_row], width)
+}
+
+fn inline_format_toolbar_actions() -> Vec<(FormatMenuAction, &'static str, Option<SharedString>)> {
+    let hint = crate::editor::shortcut::hint;
+    vec![
+        (
+            FormatMenuAction::Bold,
+            FMT_BOLD_SVG,
+            Some(hint("secondary-b")),
+        ),
+        (
+            FormatMenuAction::Italic,
+            FMT_ITALIC_SVG,
+            Some(hint("secondary-i")),
+        ),
+        (
+            FormatMenuAction::Underline,
+            FMT_UNDERLINE_SVG,
+            Some(hint("secondary-u")),
+        ),
+        (
+            FormatMenuAction::Strikethrough,
+            FMT_STRIKETHROUGH_SVG,
+            Some(hint("secondary-shift-x")),
+        ),
+        (
+            FormatMenuAction::InlineCode,
+            FMT_INLINE_CODE_SVG,
+            Some(hint("secondary-e")),
+        ),
+        (
+            FormatMenuAction::Highlight,
+            FMT_HIGHLIGHT_SVG,
+            Some("==text==".into()),
+        ),
+        (
+            FormatMenuAction::Link,
+            FMT_LINK_SVG,
+            Some(hint("secondary-k")),
+        ),
+    ]
+}
+
+fn inline_turn_into_sections() -> [Vec<(FormatMenuAction, &'static str)>; 2] {
+    [
+        vec![
+            (FormatMenuAction::Paragraph, FMT_PARAGRAPH_SVG),
+            (FormatMenuAction::Heading1, HEADING_1_SVG_PATH),
+            (FormatMenuAction::Heading2, HEADING_2_SVG_PATH),
+            (FormatMenuAction::Heading3, HEADING_3_SVG_PATH),
+            (FormatMenuAction::Heading4, HEADING_4_SVG_PATH),
+            (FormatMenuAction::Heading5, HEADING_5_SVG_PATH),
+            (FormatMenuAction::Heading6, HEADING_6_SVG_PATH),
+        ],
+        vec![
+            (FormatMenuAction::Todo, FMT_TODO_SVG),
+            (FormatMenuAction::UnorderedList, FMT_LIST_SVG),
+            (FormatMenuAction::OrderedList, FMT_ORDER_LIST_SVG),
+            (FormatMenuAction::Quote, FMT_QUOTE_SVG),
+            (FormatMenuAction::CodeBlock, FMT_CODE_SVG),
+            (FormatMenuAction::CalloutTip, FMT_CALLOUT_TIP_SVG),
+        ],
+    ]
+}
+
+fn inline_format_more_sections() -> [Vec<(FormatMenuAction, &'static str, Option<SharedString>)>; 2]
+{
+    let hint = crate::editor::shortcut::hint;
+    [
+        vec![
+            (
+                FormatMenuAction::Superscript,
+                FMT_SUPERSCRIPT_SVG,
+                Some("^text^".into()),
+            ),
+            (
+                FormatMenuAction::Subscript,
+                FMT_SUBSCRIPT_SVG,
+                Some("~text~".into()),
+            ),
+            (
+                FormatMenuAction::Footnote,
+                FMT_FOOTNOTE_SVG,
+                Some("[^note]".into()),
+            ),
+        ],
+        vec![
+            (
+                FormatMenuAction::WikiLink,
+                FMT_WIKI_LINK_SVG,
+                Some("[[".into()),
+            ),
+            (FormatMenuAction::Image, FMT_IMAGE_SVG, None),
+            (
+                FormatMenuAction::Table,
+                FMT_TABLE_SVG,
+                Some(hint("secondary-alt-t")),
+            ),
+            (FormatMenuAction::HorizontalRule, FMT_SPLIT_SVG, None),
+            (FormatMenuAction::DateTime, FMT_DATE_TIME_SVG, None),
+        ],
+    ]
+}
+
+fn format_action_icon(action: FormatMenuAction) -> &'static str {
+    match action {
+        FormatMenuAction::Heading1 => HEADING_1_SVG_PATH,
+        FormatMenuAction::Heading2 => HEADING_2_SVG_PATH,
+        FormatMenuAction::Heading3 => HEADING_3_SVG_PATH,
+        FormatMenuAction::Heading4 => HEADING_4_SVG_PATH,
+        FormatMenuAction::Heading5 => HEADING_5_SVG_PATH,
+        FormatMenuAction::Heading6 => HEADING_6_SVG_PATH,
+        FormatMenuAction::Quote => FMT_QUOTE_SVG,
+        FormatMenuAction::UnorderedList => FMT_LIST_SVG,
+        FormatMenuAction::OrderedList => FMT_ORDER_LIST_SVG,
+        FormatMenuAction::Todo => FMT_TODO_SVG,
+        FormatMenuAction::CodeBlock => FMT_CODE_SVG,
+        FormatMenuAction::HorizontalRule => FMT_SPLIT_SVG,
+        FormatMenuAction::Table => FMT_TABLE_SVG,
+        _ => FMT_PARAGRAPH_SVG,
+    }
 }
 
 fn aligned_submenu_top(
@@ -1351,6 +1441,54 @@ fn format_more_actions(
         ),
     ]);
     actions
+}
+
+fn inline_toolbar_submenu_layout(
+    toolbar_left: f32,
+    toolbar_top: f32,
+    toolbar_width: f32,
+    toolbar_height: f32,
+    menu_width: f32,
+    estimated_menu_height: f32,
+    overlay_width: f32,
+    overlay_height: f32,
+    gap: f32,
+    margin: f32,
+    align_right: bool,
+    min_height: f32,
+) -> ContextMenuPanelLayout {
+    let desired_left = if align_right {
+        toolbar_left + toolbar_width - menu_width
+    } else {
+        toolbar_left
+    };
+    let left = desired_left.clamp(margin, (overlay_width - margin - menu_width).max(margin));
+    let toolbar_bottom = toolbar_top + toolbar_height;
+    let space_below = overlay_height - margin - (toolbar_bottom + gap);
+    let space_above = toolbar_top - gap - margin;
+    let (estimated_top, bottom_anchor, max_height) =
+        if space_below >= estimated_menu_height || space_below >= space_above {
+            (
+                (toolbar_bottom + gap).max(margin),
+                None,
+                space_below.max(min_height),
+            )
+        } else {
+            (
+                0.0,
+                Some((overlay_height - (toolbar_top - gap)).max(0.0)),
+                space_above.max(min_height),
+            )
+        };
+    ContextMenuPanelLayout {
+        left,
+        estimated_top,
+        max_height,
+        bottom_anchor,
+        overlay_width,
+        overlay_height,
+        margin,
+    }
 }
 
 fn toolbar_side_menu_position(
@@ -2873,6 +3011,7 @@ impl EditorView {
     ) {
         self.selection_toolbar_menu_hover = SelectionToolbarMenuHover::default();
         self.table_adjustment_menu = TableAdjustmentMenu::default();
+        self.inline_format_toolbar_menu_open = false;
         self.context_menu = Some(menu);
         self.generic_menu = GenericMenuState::default();
         if self.context_menu.as_ref().is_some_and(|menu| {
@@ -3012,6 +3151,7 @@ impl EditorView {
         self.resource_export_selected = None;
         self.selection_toolbar_menu_hover = SelectionToolbarMenuHover::default();
         self.table_adjustment_menu = TableAdjustmentMenu::default();
+        self.inline_format_toolbar_menu_open = false;
         let had_menu = self.context_menu.take().is_some();
         let had_submenu = self.context_submenu.take().is_some();
         let had_submenu_aim = self.context_submenu_aim.take().is_some();
@@ -3873,6 +4013,79 @@ impl EditorView {
         };
 
         vec![line_format_action(&decoration.block_type)]
+    }
+
+    pub(crate) fn active_inline_format_actions(&self) -> Vec<FormatMenuAction> {
+        let range = self.cursor.selection_range();
+        let line = self.buffer.offset_to_line_col(range.start).0;
+        let Some(decoration) = self.markdown_edit_decoration(line) else {
+            return Vec::new();
+        };
+        let line_start = self.buffer.line_start(line);
+        let line_end = self.buffer.line_end(line);
+        let sel_start = range.start.saturating_sub(line_start);
+        let sel_end = range.end.min(line_end).saturating_sub(line_start);
+        let overlaps = |span_start: usize, span_end: usize| {
+            if sel_start == sel_end {
+                sel_start >= span_start && sel_start <= span_end
+            } else {
+                span_start < sel_end && span_end > sel_start
+            }
+        };
+
+        let mut active = Vec::new();
+        let mut push_unique = |action: FormatMenuAction| {
+            if !active.contains(&action) {
+                active.push(action);
+            }
+        };
+        for span in &decoration.inline_spans {
+            let marker_len = match &span.kind {
+                InlineKind::Bold => 2,
+                InlineKind::Italic => 1,
+                InlineKind::Strikethrough => 2,
+                InlineKind::Underline => 2,
+                InlineKind::InlineCode => 1,
+                InlineKind::Link | InlineKind::Image => 0,
+            };
+            let full_start = span.range.start.saturating_sub(marker_len);
+            let full_end = span.range.end.saturating_add(marker_len);
+            if overlaps(full_start, full_end) {
+                let action = match &span.kind {
+                    InlineKind::Bold => Some(FormatMenuAction::Bold),
+                    InlineKind::Italic => Some(FormatMenuAction::Italic),
+                    InlineKind::Strikethrough => Some(FormatMenuAction::Strikethrough),
+                    InlineKind::Underline => Some(FormatMenuAction::Underline),
+                    InlineKind::InlineCode => Some(FormatMenuAction::InlineCode),
+                    InlineKind::Link => Some(FormatMenuAction::Link),
+                    InlineKind::Image => None,
+                };
+                if let Some(action) = action {
+                    push_unique(action);
+                }
+            }
+        }
+        for span in &decoration.highlight_spans {
+            if overlaps(span.start.saturating_sub(2), span.end.saturating_add(2)) {
+                push_unique(FormatMenuAction::Highlight);
+            }
+        }
+        for span in &decoration.superscript_spans {
+            if overlaps(span.start.saturating_sub(1), span.end.saturating_add(1)) {
+                push_unique(FormatMenuAction::Superscript);
+            }
+        }
+        for span in &decoration.subscript_spans {
+            if overlaps(span.start.saturating_sub(1), span.end.saturating_add(1)) {
+                push_unique(FormatMenuAction::Subscript);
+            }
+        }
+        for footnote in &decoration.footnote_references {
+            if overlaps(footnote.full_range.start, footnote.full_range.end) {
+                push_unique(FormatMenuAction::Footnote);
+            }
+        }
+        active
     }
     pub(super) fn open_remote_create_menu(
         &mut self,
@@ -6261,6 +6474,68 @@ impl EditorView {
         cx.notify();
     }
 
+    fn render_inline_turn_into_menu(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let line = self
+            .buffer
+            .offset_to_line_col(self.cursor.selection_range().start)
+            .0;
+        let current_action = self
+            .decorations
+            .get(line)
+            .map(|dec| line_format_action(&dec.block_type))
+            .unwrap_or(FormatMenuAction::Paragraph);
+        let sections = inline_turn_into_sections();
+        let mut items = Vec::new();
+        for (section_index, section) in sections.into_iter().enumerate() {
+            if section_index > 0 {
+                items.push(self.render_context_menu_separator());
+            }
+            for (action, icon) in section {
+                let label = self.format_action_label(action);
+                let is_active = current_action == action;
+                items.push(self.render_format_context_menu_item(
+                    &label,
+                    Some(icon),
+                    None,
+                    false,
+                    is_active,
+                    cx,
+                    move |this, _, cx| {
+                        this.execute_format_menu_action(action, cx);
+                    },
+                ));
+            }
+        }
+        items
+    }
+
+    fn render_inline_format_more_menu(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let active_actions = self.active_inline_format_actions();
+        let sections = inline_format_more_sections();
+        let mut items = Vec::new();
+        for (section_index, section) in sections.into_iter().enumerate() {
+            if section_index > 0 {
+                items.push(self.render_context_menu_separator());
+            }
+            for (action, icon, shortcut) in section {
+                let label = self.format_action_label(action);
+                let is_active = active_actions.contains(&action);
+                items.push(self.render_format_context_menu_item(
+                    &label,
+                    Some(icon),
+                    shortcut,
+                    false,
+                    is_active,
+                    cx,
+                    move |this, _, cx| {
+                        this.execute_format_menu_action(action, cx);
+                    },
+                ));
+            }
+        }
+        items
+    }
+
     fn render_heading_context_menu(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let active_actions = self.active_format_actions();
         let heading_items = [
@@ -6465,9 +6740,47 @@ impl EditorView {
             bar = bar.child(row);
         }
 
+        let target_line = active_line.unwrap_or_else(|| self.cursor_line());
+        bar = bar.child(div().w_full().py(px(self.scaled(2.0))).child(
+            crate::ui::surface::separator(self.styles.context_menu.separator(), 1.0),
+        ));
+        bar = bar.child(self.render_format_toolbar_footer_action(
+            "format-toolbar-duplicate-line",
+            MENU_COPY_SVG_PATH,
+            crate::i18n::command_label(self.ui_language, "duplicate_line").to_string(),
+            false,
+            metrics,
+            interactive,
+            cx,
+            move |this, cx| this.duplicate_line_at(target_line, cx),
+        ));
+        bar = bar.child(self.render_format_toolbar_footer_action(
+            "format-toolbar-copy-line",
+            MENU_COPY_SVG_PATH,
+            self.t(crate::i18n::TextKey::Copy).to_string(),
+            false,
+            metrics,
+            interactive,
+            cx,
+            move |this, cx| this.copy_line_at(target_line, cx),
+        ));
+        bar = bar.child(self.render_format_toolbar_footer_action(
+            "format-toolbar-delete-line",
+            MENU_DELETE_SVG_PATH,
+            self.t(crate::i18n::TextKey::Delete).to_string(),
+            true,
+            metrics,
+            interactive,
+            cx,
+            move |this, cx| this.delete_line_at(target_line, cx),
+        ));
+
         if let Some(ContextMenuKind::TableResize { table_start_line }) =
             self.format_toolbar_table_target(active_line)
         {
+            bar = bar.child(div().w_full().py(px(self.scaled(2.0))).child(
+                crate::ui::surface::separator(self.styles.context_menu.separator(), 1.0),
+            ));
             let kind = ContextMenuKind::TableResize { table_start_line };
             let hover_kind = kind.clone();
             let trigger_bounds = Rc::new(Cell::new(None::<Bounds<Pixels>>));
@@ -6579,6 +6892,384 @@ impl EditorView {
         bar.into_any_element()
     }
 
+    fn render_format_toolbar_footer_action(
+        &self,
+        id: &'static str,
+        icon: &'static str,
+        label: String,
+        destructive: bool,
+        metrics: FormatToolbarMetrics,
+        interactive: bool,
+        cx: &mut Context<Self>,
+        action: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        let fts = &self.styles.format_toolbar;
+        let row_style = self.styles.format_footer_row();
+        let ring = row_style.control.ring.shadows(self.ui_scale);
+        let text_color = if destructive {
+            self.styles.context_menu.menu_item_danger_text_color
+        } else {
+            row_style.control.normal.foreground
+        };
+        let icon_color = if destructive {
+            self.styles.context_menu.menu_item_danger_text_color
+        } else {
+            fts.format_toolbar_icon_color
+        };
+        let action = Rc::new(action);
+        let mouse_action = action.clone();
+        crate::ui::interaction::focusable_control(
+            crate::ui::list::list_item(row_style, Default::default(), self.ui_scale).id(id),
+            interactive,
+            ring,
+        )
+        .h_auto()
+        .min_h(px(self.scaled(self.styles.context_menu.menu_item_height_px)))
+        .child(
+            div()
+                .size(px(metrics.button))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    svg()
+                        .path(icon)
+                        .size(px(self.scaled(fts.format_toolbar_icon_size_px)))
+                        .text_color(icon_color),
+                ),
+        )
+        .child(div().flex_1().min_w_0().text_color(text_color).child(label))
+        .when(interactive, |this| {
+            this.on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    mouse_action(this, cx);
+                }),
+            )
+            .on_click(cx.listener(
+                move |this, event: &gpui::ClickEvent, window, cx| {
+                    if matches!(event, gpui::ClickEvent::Keyboard(_)) {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        action(this, cx);
+                        if this.dialog.is_none() && !this.context_menu_takes_focus() {
+                            window.focus(&this.focus_handle);
+                        }
+                    }
+                },
+            ))
+        })
+        .into_any_element()
+    }
+
+    pub(crate) fn duplicate_line_at(&mut self, line: usize, cx: &mut Context<Self>) {
+        if self.active_tab_is_read_only()
+            || !self.active_tab_uses_markdown_editor()
+            || line >= self.buffer.line_count()
+            || !self.begin_content_edit(cx)
+        {
+            self.dismiss_line_format_toolbar(cx);
+            return;
+        }
+        self.checkpoint();
+        let line_end = self.buffer.line_end(line);
+        let content = self.buffer.line_content(line).to_string();
+        let insertion = format!("\n{content}");
+        self.buffer.replace(line_end..line_end, &insertion);
+        self.cursor
+            .move_to(line_end + 1 + content.len(), &self.buffer);
+        self.reset_cursor_visual_targeting();
+        self.reparse();
+        self.dismiss_line_format_toolbar(cx);
+        self.pause_blinking(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn copy_line_at(&mut self, line: usize, cx: &mut Context<Self>) {
+        if line >= self.buffer.line_count() {
+            self.dismiss_line_format_toolbar(cx);
+            return;
+        }
+        let content = self.buffer.line_content(line).to_string();
+        self.copy_text_to_clipboard(content, cx);
+        self.dismiss_line_format_toolbar(cx);
+    }
+
+    pub(crate) fn delete_line_at(&mut self, line: usize, cx: &mut Context<Self>) {
+        if self.active_tab_is_read_only()
+            || !self.active_tab_uses_markdown_editor()
+            || line >= self.buffer.line_count()
+            || !self.begin_content_edit(cx)
+        {
+            self.dismiss_line_format_toolbar(cx);
+            return;
+        }
+        self.checkpoint();
+        let line_count = self.buffer.line_count();
+        let line_start = self.buffer.line_start(line);
+        let line_end = self.buffer.line_end(line);
+        let delete_range = if line_count <= 1 {
+            0..self.buffer.len()
+        } else if line + 1 < line_count {
+            line_start..self.buffer.line_start(line + 1)
+        } else {
+            line_start.saturating_sub(1)..line_end
+        };
+        let target_offset = delete_range.start;
+        self.buffer.replace(delete_range, "");
+        self.cursor
+            .move_to(target_offset.min(self.buffer.len()), &self.buffer);
+        self.reset_cursor_visual_targeting();
+        self.reparse();
+        self.dismiss_line_format_toolbar(cx);
+        self.pause_blinking(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn render_inline_format_toolbar(
+        &self,
+        pane_width: f32,
+        interactive: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let fts = &self.styles.format_toolbar;
+        let btn_size = self.scaled(fts.format_toolbar_btn_size_px);
+        let icon_size = self.scaled(fts.format_toolbar_icon_size_px);
+        let gap = self.scaled(fts.format_toolbar_gap_px);
+        let padding = self.scaled(fts.format_toolbar_padding_x_px);
+        let sep_w = self.scaled(fts.format_toolbar_separator_width_px).max(1.0);
+        let sep_h = self.scaled(fts.format_toolbar_separator_height_px);
+        let sep_margin = self.scaled(fts.format_toolbar_separator_margin_x_px);
+        let available_width = if pane_width.is_finite() {
+            pane_width.max(0.0)
+        } else {
+            0.0
+        };
+        if available_width <= btn_size * 4.0 {
+            return div().into_any_element();
+        }
+
+        let active_actions = self.active_inline_format_actions();
+        let current_block_line = self
+            .buffer
+            .offset_to_line_col(self.cursor.selection_range().start)
+            .0;
+        let current_block_action = self
+            .decorations
+            .get(current_block_line)
+            .map(|dec| line_format_action(&dec.block_type))
+            .unwrap_or(FormatMenuAction::Paragraph);
+        let block_icon = format_action_icon(current_block_action);
+        let heading_open = self
+            .context_menu
+            .as_ref()
+            .is_some_and(|menu| matches!(menu.kind, ContextMenuKind::FormatHeading))
+            && self.inline_format_toolbar_owns_menu();
+        let more_open = self
+            .context_menu
+            .as_ref()
+            .is_some_and(|menu| matches!(menu.kind, ContextMenuKind::FormatMore))
+            && self.inline_format_toolbar_owns_menu();
+
+        let separator = || {
+            div()
+                .w(px(sep_w))
+                .h(px(sep_h))
+                .mx(px(sep_margin))
+                .flex_none()
+                .bg(fts.format_toolbar_separator_color)
+        };
+
+        let heading_bounds = Rc::new(Cell::new(None::<Bounds<Pixels>>));
+        let heading_mouse_bounds = heading_bounds.clone();
+        let heading_key_bounds = heading_bounds.clone();
+        let heading_group = SharedString::from("inline-format-toolbar-block");
+        let heading_hover_color = fts.format_toolbar_icon_hover_color;
+        let heading_style = self.styles.format_button(heading_open);
+        let heading_btn = crate::ui::interaction::focusable_control(
+            crate::ui::button::icon_button(
+                "inline-format-toolbar-block",
+                heading_style,
+                Default::default(),
+                self.ui_scale,
+            ),
+            interactive,
+            heading_style.ring.shadows(self.ui_scale),
+        )
+        .w_auto()
+        .px(px(self.scaled(4.0)))
+        .gap(px(self.scaled(2.0)))
+        .group(heading_group.clone())
+        .debug_selector(|| "inline-format-toolbar-block".to_string())
+        .child(
+            svg()
+                .path(block_icon)
+                .size(px(icon_size))
+                .text_color(heading_style.normal.foreground)
+                .group_hover(heading_group.clone(), move |style| {
+                    style.text_color(heading_hover_color)
+                }),
+        )
+        .child(
+            svg()
+                .path("assets/icons/navigation/arrow-down.svg")
+                .size(px(self.scaled(10.0)))
+                .text_color(heading_style.normal.foreground)
+                .group_hover(heading_group, move |style| {
+                    style.text_color(heading_hover_color)
+                }),
+        )
+        .when(interactive, |this| {
+            this.on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    this.toggle_inline_toolbar_menu(
+                        ContextMenuKind::FormatHeading,
+                        heading_mouse_bounds.get(),
+                        cx,
+                    );
+                }),
+            )
+            .on_click(cx.listener(
+                move |this, event: &gpui::ClickEvent, window, cx| {
+                    if matches!(event, gpui::ClickEvent::Keyboard(_)) {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        this.toggle_inline_toolbar_menu(
+                            ContextMenuKind::FormatHeading,
+                            heading_key_bounds.get(),
+                            cx,
+                        );
+                    }
+                },
+            ))
+        });
+
+        let more_bounds = Rc::new(Cell::new(None::<Bounds<Pixels>>));
+        let more_click_bounds = more_bounds.clone();
+        let more_btn = self.render_format_toolbar_button(
+            self.more_formats_menu_label().to_string(),
+            None,
+            None,
+            more_open,
+            interactive,
+            cx,
+            move |this, _, cx| {
+                this.toggle_inline_toolbar_menu(
+                    ContextMenuKind::FormatMore,
+                    more_click_bounds.get(),
+                    cx,
+                );
+            },
+        );
+
+        let height = btn_size + padding * 2.0;
+        let full_corners = self.styles.ui.spec.appearance.corners == crate::style::UiCorners::Full;
+        let mut bar = crate::ui::surface::surface(&self.styles.format_surface(1.0), self.ui_scale)
+            .id("inline-format-toolbar")
+            .when(full_corners, |this| this.rounded(px(height * 0.5)))
+            .max_w(px(available_width))
+            .flex_none()
+            .flex()
+            .items_center()
+            .h(px(height))
+            .px(px(if full_corners {
+                padding + self.scaled(2.0)
+            } else {
+                padding
+            }))
+            .gap(px(gap))
+            .when(interactive, |this| this.occlude())
+            .cursor(CursorStyle::Arrow)
+            .when(interactive, |this| {
+                this.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|_, _, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    }),
+                )
+            })
+            .child(SelectionToolbarHoverRegion {
+                child: div()
+                    .flex_none()
+                    .on_children_prepainted(move |bounds: Vec<Bounds<Pixels>>, _, _| {
+                        heading_bounds.set(bounds.first().copied());
+                    })
+                    .child(heading_btn)
+                    .into_any_element(),
+                editor: cx.entity().clone(),
+                region: "inline-heading-trigger",
+                menu_kind: interactive.then_some(ContextMenuKind::FormatHeading),
+            })
+            .child(separator());
+
+        for (action, icon, shortcut) in inline_format_toolbar_actions() {
+            let is_active = active_actions.contains(&action);
+            bar = bar.child(self.render_format_toolbar_button(
+                self.format_action_label(action),
+                Some(icon),
+                shortcut,
+                is_active,
+                interactive,
+                cx,
+                move |this, _, cx| this.execute_format_menu_action(action, cx),
+            ));
+        }
+
+        bar = bar.child(separator()).child(SelectionToolbarHoverRegion {
+            child: div()
+                .flex_none()
+                .on_children_prepainted(move |bounds: Vec<Bounds<Pixels>>, _, _| {
+                    more_bounds.set(bounds.first().copied());
+                })
+                .child(more_btn)
+                .into_any_element(),
+            editor: cx.entity().clone(),
+            region: "inline-more-trigger",
+            menu_kind: interactive.then_some(ContextMenuKind::FormatMore),
+        });
+
+        bar.into_any_element()
+    }
+
+    pub(crate) fn inline_format_toolbar_owns_menu(&self) -> bool {
+        self.line_format_toolbar_line.is_none()
+            && self.inline_format_toolbar_menu_open
+            && self.context_menu.as_ref().is_some_and(|menu| {
+                matches!(
+                    menu.kind,
+                    ContextMenuKind::FormatHeading | ContextMenuKind::FormatMore
+                )
+            })
+    }
+
+    fn toggle_inline_toolbar_menu(
+        &mut self,
+        kind: ContextMenuKind,
+        bounds: Option<Bounds<Pixels>>,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .context_menu
+            .as_ref()
+            .is_some_and(|menu| menu.kind == kind)
+        {
+            self.close_context_menu(cx);
+            return;
+        }
+        let position = bounds
+            .map(|bounds| Point::new(bounds.left(), bounds.bottom()))
+            .unwrap_or_else(|| self.cursor_screen_position());
+        self.open_context_menu(ContextMenu { position, kind }, true, cx);
+        self.inline_format_toolbar_menu_open = true;
+    }
+
     fn format_toolbar_table_target(&self, active_line: Option<usize>) -> Option<ContextMenuKind> {
         let line = active_line.unwrap_or_else(|| self.cursor_line());
         let info = self.decorations.get(line)?.table_info.as_ref()?;
@@ -6628,9 +7319,10 @@ impl EditorView {
             )
         })
         .when(icon.is_none(), |this| {
-            this.child(crate::ui::decoration::ellipsis(
+            this.child(crate::ui::decoration::ellipsis_with_hover(
                 self.styles.format_ellipsis(icon_color),
                 self.ui_scale,
+                Some((group_name.clone(), hover_color)),
             ))
         })
         .when(interactive, |this| {
@@ -6679,7 +7371,13 @@ impl EditorView {
         bounds: Option<Bounds<Pixels>>,
         cx: &mut Context<Self>,
     ) {
-        if self.line_format_toolbar_line.is_none() {
+        let is_inline = self.line_format_toolbar_line.is_none()
+            && self.inline_format_toolbar_bounds.is_some()
+            && matches!(
+                kind,
+                ContextMenuKind::FormatHeading | ContextMenuKind::FormatMore
+            );
+        if self.line_format_toolbar_line.is_none() && !is_inline {
             return;
         }
         self.selection_toolbar_menu_hover.close_task = None;
@@ -6694,6 +7392,9 @@ impl EditorView {
             .map(|bounds| Point::new(bounds.left(), bounds.bottom()))
             .unwrap_or_else(|| self.cursor_screen_position());
         self.open_context_menu(ContextMenu { position, kind }, true, cx);
+        if is_inline {
+            self.inline_format_toolbar_menu_open = true;
+        }
     }
 
     fn schedule_selection_toolbar_menu(
@@ -6752,6 +7453,7 @@ impl EditorView {
             return;
         }
         if !self.format_toolbar_owns_hover_menu()
+            && !self.inline_format_toolbar_owns_menu()
             && !matches!(self.context_submenu, Some(ContextMenuKind::Table { .. }))
             && self.table_adjustment_menu.popup_table.is_none()
         {
@@ -6776,7 +7478,9 @@ impl EditorView {
                 let _ = this.update(cx, |this, cx| {
                     this.selection_toolbar_menu_hover.close_task = None;
                     if this.selection_toolbar_menu_hover.regions.is_empty() {
-                        if this.format_toolbar_owns_hover_menu() {
+                        if this.format_toolbar_owns_hover_menu()
+                            || this.inline_format_toolbar_owns_menu()
+                        {
                             this.close_context_menu_immediately(cx);
                         } else if matches!(
                             this.context_submenu,
@@ -7744,6 +8448,7 @@ impl EditorView {
                     Some(ContextMenuKind::Table { .. })
                 ));
         if self.format_toolbar_owns_hover_menu()
+            || self.inline_format_toolbar_owns_menu()
             || is_table_panel
             || panel_id == "table-cells-popup"
         {
@@ -8703,7 +9408,11 @@ impl EditorView {
                 )
             }
             ContextMenuKind::FormatMore => (
-                self.render_format_more_context_menu(true, cx),
+                if self.inline_format_toolbar_owns_menu() {
+                    self.render_inline_format_more_menu(cx)
+                } else {
+                    self.render_format_more_context_menu(true, cx)
+                },
                 self.scaled(self.styles.context_menu.menu_format_width_px),
             ),
             ContextMenuKind::Export { .. } => (
@@ -8711,7 +9420,11 @@ impl EditorView {
                 self.scaled(self.styles.context_menu.menu_format_width_px),
             ),
             ContextMenuKind::FormatHeading => (
-                self.render_heading_context_menu(cx),
+                if self.inline_format_toolbar_owns_menu() {
+                    self.render_inline_turn_into_menu(cx)
+                } else {
+                    self.render_heading_context_menu(cx)
+                },
                 self.scaled(self.styles.context_menu.menu_format_width_px),
             ),
             ContextMenuKind::WikiLink => (
@@ -8766,20 +9479,25 @@ impl EditorView {
                 self.estimated_context_menu_height(items.len())
             };
         let anchor_height = self.context_menu_anchor_height(&menu.kind);
-        let toolbar_bounds = self
+        let side_menu_toolbar_bounds = self
             .format_toolbar_owns_hover_menu()
             .then(|| {
                 self.line_format_toolbar_line
                     .and_then(|_| self.line_format_toolbar_bounds)
             })
             .flatten();
+        let toolbar_bounds = side_menu_toolbar_bounds.or_else(|| {
+            self.inline_format_toolbar_owns_menu()
+                .then_some(self.inline_format_toolbar_bounds)
+                .flatten()
+        });
         // Recompute from the live layout: filtering changes the row count and
         // the cached position can predate the frame that laid out this line.
         let anchor_position = self
             .slash_menu_position()
             .filter(|_| matches!(menu.kind, ContextMenuKind::Format))
             .unwrap_or(menu.position);
-        let mut layout = if let Some(bounds) = toolbar_bounds.filter(|_| {
+        let mut layout = if let Some(bounds) = side_menu_toolbar_bounds.filter(|_| {
             matches!(
                 menu.kind,
                 ContextMenuKind::FormatHeading
@@ -8827,6 +9545,33 @@ impl EditorView {
                 overlay_height,
                 margin,
             }
+        } else if let Some(bounds) = self
+            .inline_format_toolbar_owns_menu()
+            .then_some(self.inline_format_toolbar_bounds)
+            .flatten()
+        {
+            let border_w = self.styles.window.window_border_width_px;
+            let overlay_width = self.last_window_width - 2.0 * border_w;
+            let overlay_height = self.last_window_height - 2.0 * border_w;
+            let margin = self
+                .scaled(self.styles.context_menu.menu_max_height_margin_px)
+                .max(4.0);
+            let gap = -self.scaled(2.0);
+            let (toolbar_left, toolbar_top) = self.context_menu_overlay_coordinates(bounds.origin);
+            inline_toolbar_submenu_layout(
+                toolbar_left,
+                toolbar_top,
+                f32::from(bounds.size.width),
+                f32::from(bounds.size.height),
+                width,
+                estimated_menu_height,
+                overlay_width,
+                overlay_height,
+                gap,
+                margin,
+                matches!(menu.kind, ContextMenuKind::FormatMore),
+                self.scaled(100.0),
+            )
         } else {
             self.context_menu_panel_layout_with_anchor(
                 anchor_position,
@@ -9191,9 +9936,25 @@ mod format_toolbar_keyboard_tests {
     }
 
     #[cfg(feature = "gpui-test-support")]
+    struct InlineHost {
+        editor: Entity<EditorView>,
+        interactive: bool,
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    impl Render for InlineHost {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let toolbar = self.editor.update(cx, |editor, cx| {
+                editor.render_inline_format_toolbar(500.0, self.interactive, cx)
+            });
+            div().tab_group().child(toolbar)
+        }
+    }
+
+    #[cfg(feature = "gpui-test-support")]
     #[gpui::test]
-    fn toolbar_pointer_activation_preserves_selection(cx: &mut gpui::TestAppContext) {
-        let (host, cx) = cx.add_window_view(|_, cx| Host {
+    fn inline_toolbar_pointer_activation_preserves_selection(cx: &mut gpui::TestAppContext) {
+        let (host, cx) = cx.add_window_view(|_, cx| InlineHost {
             editor: cx.new(|cx| EditorView::new_with_mode(cx, true, false, Some("text"), false)),
             interactive: true,
         });
@@ -9212,6 +9973,26 @@ mod format_toolbar_keyboard_tests {
 
     #[cfg(feature = "gpui-test-support")]
     #[gpui::test]
+    fn toolbar_pointer_activation_preserves_selection(cx: &mut gpui::TestAppContext) {
+        let (host, cx) = cx.add_window_view(|_, cx| Host {
+            editor: cx.new(|cx| EditorView::new_with_mode(cx, true, false, Some("text"), false)),
+            interactive: true,
+        });
+        cx.update(|_, cx| {
+            let editor = host.read(cx).editor.clone();
+            editor.update(cx, |editor, _| {
+                editor.set_selection_range(0..4);
+            });
+        });
+        cx.run_until_parked();
+        let position = cx.debug_bounds(HEADING_1_SVG_PATH).unwrap().center();
+        cx.simulate_click(position, Default::default());
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(host.read(cx).editor.read(cx).buffer.text(), "# text"));
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
     fn toolbar_more_button_opens_keyboard_menu(cx: &mut gpui::TestAppContext) {
         let (host, cx) = cx.add_window_view(|_, cx| Host {
             editor: cx.new(|cx| {
@@ -9225,7 +10006,7 @@ mod format_toolbar_keyboard_tests {
         cx.run_until_parked();
         cx.update(|window, _| window.focus_next());
         cx.run_until_parked();
-        for _ in 0..20 {
+        for _ in 0..13 {
             cx.simulate_keystrokes("tab");
             cx.run_until_parked();
         }
@@ -9257,10 +10038,55 @@ mod format_toolbar_keyboard_tests {
         cx.simulate_event(gpui::KeyUpEvent {
             keystroke: gpui::Keystroke::parse("space").unwrap(),
         });
-        let position = cx.debug_bounds(FMT_BOLD_SVG).unwrap().center();
+        let position = cx.debug_bounds(HEADING_1_SVG_PATH).unwrap().center();
         cx.simulate_click(position, Default::default());
         cx.run_until_parked();
         cx.update(|_, cx| assert_eq!(host.read(cx).editor.read(cx).buffer.text(), "text"));
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn line_toolbar_block_actions_duplicate_and_delete(cx: &mut gpui::TestAppContext) {
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let mut editor =
+                EditorView::new_with_mode(cx, true, false, Some("alpha\nbeta\ngamma"), false);
+            editor.embedded_editor = false;
+            editor.styles.ui.spec.animations_enabled = false;
+            editor
+        });
+        cx.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.duplicate_line_at(1, cx);
+                assert_eq!(editor.buffer.text(), "alpha\nbeta\nbeta\ngamma");
+                editor.delete_line_at(1, cx);
+                assert_eq!(editor.buffer.text(), "alpha\nbeta\ngamma");
+                editor.delete_line_at(2, cx);
+                assert_eq!(editor.buffer.text(), "alpha\nbeta");
+            });
+        });
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn active_inline_format_actions_detect_multiple_spans(cx: &mut gpui::TestAppContext) {
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            EditorView::new_with_mode(cx, true, false, Some("***both*** and ==hi=="), false)
+        });
+        cx.update(|_, cx| {
+            editor.update(cx, |editor, _| {
+                editor.reparse();
+                editor.set_selection_range(3..7);
+                let active = editor.active_inline_format_actions();
+                assert!(active.contains(&FormatMenuAction::Bold));
+                assert!(active.contains(&FormatMenuAction::Italic));
+                assert!(!active.contains(&FormatMenuAction::Highlight));
+
+                editor.set_selection_range(17..19);
+                let active = editor.active_inline_format_actions();
+                assert!(active.contains(&FormatMenuAction::Highlight));
+                assert!(!active.contains(&FormatMenuAction::Bold));
+            });
+        });
     }
 
     #[cfg(feature = "gpui-test-support")]
@@ -9303,6 +10129,38 @@ mod format_toolbar_keyboard_tests {
                     table_start_line: 0
                 }),
             ));
+        });
+    }
+
+    #[cfg(feature = "gpui-test-support")]
+    #[gpui::test]
+    fn inline_toolbar_stays_visible_while_submenu_is_open(cx: &mut gpui::TestAppContext) {
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let mut editor = EditorView::new_with_mode(cx, true, false, Some("hello world"), false);
+            editor.embedded_editor = false;
+            editor.styles.ui.spec.animations_enabled = false;
+            editor
+        });
+        cx.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.reparse();
+                editor.set_selection_range(0..5);
+                let pane_id = editor.focused_pane_id;
+                assert!(editor.should_show_inline_format_toolbar(pane_id));
+
+                for kind in [ContextMenuKind::FormatHeading, ContextMenuKind::FormatMore] {
+                    editor.toggle_inline_toolbar_menu(kind.clone(), None, cx);
+                    editor.inline_format_toolbar_bounds = None;
+                    assert!(editor.inline_format_toolbar_menu_open);
+                    assert!(editor.inline_format_toolbar_owns_menu());
+                    assert!(editor.should_show_inline_format_toolbar(pane_id));
+
+                    editor.close_context_menu_immediately(cx);
+                    assert!(!editor.inline_format_toolbar_menu_open);
+                    assert!(!editor.inline_format_toolbar_owns_menu());
+                    assert!(editor.should_show_inline_format_toolbar(pane_id));
+                }
+            });
         });
     }
 }
@@ -9642,8 +10500,8 @@ mod format_toolbar_layout_tests {
     }
 
     #[test]
-    fn toolbar_has_the_requested_three_rows() {
-        let ([first, second, third], width) = format_toolbar_layout(metrics());
+    fn toolbar_has_the_requested_two_block_rows() {
+        let ([first, second], width) = format_toolbar_layout(metrics());
         let actions = |entries: &[FormatToolbarEntry]| {
             entries
                 .iter()
@@ -9668,29 +10526,82 @@ mod format_toolbar_layout_tests {
         assert!(
             actions(&second)
                 == vec![
-                    FormatMenuAction::Bold,
-                    FormatMenuAction::Italic,
-                    FormatMenuAction::Strikethrough,
-                    FormatMenuAction::Underline,
-                    FormatMenuAction::InlineCode,
-                    FormatMenuAction::Link,
-                    FormatMenuAction::Image,
-                ]
-        );
-        assert!(
-            actions(&third)
-                == vec![
                     FormatMenuAction::Todo,
                     FormatMenuAction::UnorderedList,
                     FormatMenuAction::OrderedList,
                     FormatMenuAction::Quote,
-                    FormatMenuAction::Table,
                     FormatMenuAction::CodeBlock,
+                    FormatMenuAction::Table,
                 ]
         );
-        assert!(matches!(third.last(), Some(FormatToolbarEntry::MoreMenu)));
-        assert_eq!([first.len(), second.len(), third.len()], [7, 7, 7]);
-        assert_eq!(width, metrics().width(&second));
+        assert!(matches!(second.last(), Some(FormatToolbarEntry::MoreMenu)));
+        assert_eq!([first.len(), second.len()], [7, 7]);
+        assert_eq!(width, metrics().width(&first));
+    }
+
+    #[test]
+    fn inline_toolbar_exposes_core_inline_actions() {
+        let actions: Vec<_> = inline_format_toolbar_actions()
+            .into_iter()
+            .map(|(action, _, _)| action)
+            .collect();
+        assert!(
+            actions
+                == vec![
+                    FormatMenuAction::Bold,
+                    FormatMenuAction::Italic,
+                    FormatMenuAction::Underline,
+                    FormatMenuAction::Strikethrough,
+                    FormatMenuAction::InlineCode,
+                    FormatMenuAction::Highlight,
+                    FormatMenuAction::Link,
+                ]
+        );
+        let more_actions: Vec<_> = inline_format_more_sections()
+            .into_iter()
+            .flatten()
+            .map(|(action, _, _)| action)
+            .collect();
+        assert!(
+            more_actions
+                == vec![
+                    FormatMenuAction::Superscript,
+                    FormatMenuAction::Subscript,
+                    FormatMenuAction::Footnote,
+                    FormatMenuAction::WikiLink,
+                    FormatMenuAction::Image,
+                    FormatMenuAction::Table,
+                    FormatMenuAction::HorizontalRule,
+                    FormatMenuAction::DateTime,
+                ]
+        );
+        for action in &actions {
+            assert!(!more_actions.contains(action));
+        }
+
+        let turn_into: Vec<_> = inline_turn_into_sections()
+            .into_iter()
+            .flatten()
+            .map(|(action, _)| action)
+            .collect();
+        assert!(
+            turn_into
+                == vec![
+                    FormatMenuAction::Paragraph,
+                    FormatMenuAction::Heading1,
+                    FormatMenuAction::Heading2,
+                    FormatMenuAction::Heading3,
+                    FormatMenuAction::Heading4,
+                    FormatMenuAction::Heading5,
+                    FormatMenuAction::Heading6,
+                    FormatMenuAction::Todo,
+                    FormatMenuAction::UnorderedList,
+                    FormatMenuAction::OrderedList,
+                    FormatMenuAction::Quote,
+                    FormatMenuAction::CodeBlock,
+                    FormatMenuAction::CalloutTip,
+                ]
+        );
     }
 
     #[test]
@@ -9755,6 +10666,29 @@ mod submenu_layout_tests {
             ),
             (486.0, 350.0)
         );
+    }
+
+    #[test]
+    fn inline_toolbar_submenu_aligns_outer_edges_and_flips_above() {
+        let left = super::inline_toolbar_submenu_layout(
+            200.0, 100.0, 260.0, 30.0, 180.0, 160.0, 800.0, 600.0, -2.0, 8.0, false, 100.0,
+        );
+        assert_eq!(left.left, 200.0);
+        assert_eq!(left.estimated_top, 128.0);
+        assert!(left.bottom_anchor.is_none());
+
+        let right = super::inline_toolbar_submenu_layout(
+            200.0, 100.0, 260.0, 30.0, 180.0, 160.0, 800.0, 600.0, -2.0, 8.0, true, 100.0,
+        );
+        assert_eq!(right.left + 180.0, 460.0);
+        assert_eq!(right.estimated_top, 128.0);
+        assert!(right.bottom_anchor.is_none());
+
+        let flipped = super::inline_toolbar_submenu_layout(
+            200.0, 500.0, 260.0, 30.0, 180.0, 160.0, 800.0, 600.0, -2.0, 8.0, true, 100.0,
+        );
+        assert_eq!(flipped.left + 180.0, 460.0);
+        assert_eq!(flipped.bottom_anchor, Some(98.0));
     }
 }
 

@@ -4621,7 +4621,7 @@ impl Render for EditorView {
             if self.context_menu_takes_focus() {
                 self.context_menu_focus.enter(&[0], 0, window, cx);
             }
-            this.child(deferred(self.render_context_menu(window, cx)))
+            this.child(deferred(self.render_context_menu(window, cx)).with_priority(2))
         })
         .when_some(
             crate::text_input::render_input_context_menu(window, cx),

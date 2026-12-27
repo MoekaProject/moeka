@@ -1099,8 +1099,11 @@ impl EditorView {
             window.prevent_default();
         }
 
-        if event.button == MouseButton::Left && self.line_format_toolbar_line.is_some() {
-            self.dismiss_line_format_toolbar(cx);
+        if event.button == MouseButton::Left {
+            self.inline_format_toolbar_pinned_origin = None;
+            if self.line_format_toolbar_line.is_some() {
+                self.dismiss_line_format_toolbar(cx);
+            }
         }
 
         if event.button == MouseButton::Left
