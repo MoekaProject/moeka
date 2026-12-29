@@ -1,6 +1,7 @@
 //! Runtime-linked WebKitGTK: portable builds do not acquire a hard dependency
 //! on a particular distro's GTK/Soup ABI. This runs only in the isolated helper.
 use std::{
+    cell::{Cell, RefCell},
     ffi::{CStr, CString, c_char, c_void},
     ptr,
     time::{Duration, Instant},
@@ -89,11 +90,11 @@ api! {
 
 struct State<'a> {
     api: &'a Api,
-    loaded: bool,
-    error: Option<String>,
-    script: Option<String>,
-    snapshot: Object,
-    printed: bool,
+    loaded: Cell<bool>,
+    error: RefCell<Option<String>>,
+    script: RefCell<Option<String>>,
+    snapshot: Cell<Object>,
+    printed: Cell<bool>,
 }
 
 unsafe fn error_text(error: *mut GError) -> String {
@@ -111,7 +112,7 @@ unsafe fn error_text(error: *mut GError) -> String {
 
 unsafe extern "C" fn loaded(_: Object, event: i32, data: Object) {
     if event == 3 {
-        unsafe { (*(data as *mut State<'_>)).loaded = true };
+        unsafe { (*(data as *const State<'_>)).loaded.set(true) };
     }
 }
 
@@ -122,28 +123,29 @@ unsafe extern "C" fn load_failed(
     error: *mut GError,
     data: Object,
 ) -> i32 {
-    unsafe { (*(data as *mut State<'_>)).error = Some(error_text(error)) };
+    unsafe { *(*(data as *const State<'_>)).error.borrow_mut() = Some(error_text(error)) };
     1
 }
 
 unsafe extern "C" fn script_finished(view: Object, result: Object, data: Object) {
     unsafe {
-        let state = &mut *(data as *mut State<'_>);
+        let state = &*(data as *const State<'_>);
         let mut error = ptr::null_mut();
         let result = (state.api.webkit_web_view_run_javascript_finish)(view, result, &mut error);
         if result.is_null() {
-            state.error = Some(error_text(error));
+            *state.error.borrow_mut() = Some(error_text(error));
         } else {
             let value = (state.api.webkit_javascript_result_get_js_value)(result);
             let text = (state.api.jsc_value_to_string)(value);
             if text.is_null() {
-                state.error = Some(
+                *state.error.borrow_mut() = Some(
                     crate::i18n::runtime::RuntimeText::InvalidOutput
                         .to_string()
                         .into(),
                 );
             } else {
-                state.script = Some(CStr::from_ptr(text).to_string_lossy().into_owned());
+                *state.script.borrow_mut() =
+                    Some(CStr::from_ptr(text).to_string_lossy().into_owned());
                 (state.api.g_free)(text.cast());
             }
             (state.api.webkit_javascript_result_unref)(result);
@@ -156,11 +158,12 @@ unsafe extern "C" fn script_finished(view: Object, result: Object, data: Object)
 
 unsafe extern "C" fn snapshot_finished(view: Object, result: Object, data: Object) {
     unsafe {
-        let state = &mut *(data as *mut State<'_>);
+        let state = &*(data as *const State<'_>);
         let mut error = ptr::null_mut();
-        state.snapshot = (state.api.webkit_web_view_get_snapshot_finish)(view, result, &mut error);
-        if state.snapshot.is_null() {
-            state.error = Some(error_text(error));
+        let snapshot = (state.api.webkit_web_view_get_snapshot_finish)(view, result, &mut error);
+        state.snapshot.set(snapshot);
+        if snapshot.is_null() {
+            *state.error.borrow_mut() = Some(error_text(error));
         }
         if !error.is_null() {
             (state.api.g_error_free)(error);
@@ -169,20 +172,20 @@ unsafe extern "C" fn snapshot_finished(view: Object, result: Object, data: Objec
 }
 
 unsafe extern "C" fn print_finished(_: Object, data: Object) {
-    unsafe { (*(data as *mut State<'_>)).printed = true };
+    unsafe { (*(data as *const State<'_>)).printed.set(true) };
 }
 
 unsafe extern "C" fn print_failed(_: Object, error: *mut GError, data: Object) {
-    unsafe { (*(data as *mut State<'_>)).error = Some(error_text(error)) };
+    unsafe { *(*(data as *const State<'_>)).error.borrow_mut() = Some(error_text(error)) };
 }
 
-fn wait(state: &mut State<'_>, operation: &str, done: impl Fn(&State<'_>) -> bool) -> Result<()> {
+fn wait(state: &State<'_>, operation: &str, done: impl Fn(&State<'_>) -> bool) -> Result<()> {
     let start = Instant::now();
     loop {
         unsafe {
             (state.api.g_main_context_iteration)(ptr::null_mut(), 0);
         }
-        if let Some(error) = state.error.take() {
+        if let Some(error) = state.error.borrow_mut().take() {
             anyhow::bail!(crate::i18n::runtime::rt!(RenderFailed, operation, error));
         }
         if done(state) {
@@ -196,8 +199,8 @@ fn wait(state: &mut State<'_>, operation: &str, done: impl Fn(&State<'_>) -> boo
     }
 }
 
-fn evaluate(state: &mut State<'_>, view: Object, script: &str) -> Result<String> {
-    state.script = None;
+fn evaluate(state: &State<'_>, view: Object, script: &str) -> Result<String> {
+    state.script.replace(None);
     let script = CString::new(script)?;
     unsafe {
         (state.api.webkit_web_view_run_javascript)(
@@ -205,11 +208,11 @@ fn evaluate(state: &mut State<'_>, view: Object, script: &str) -> Result<String>
             script.as_ptr(),
             ptr::null_mut(),
             script_finished,
-            (state as *mut State<'_>).cast(),
+            ptr::from_ref(state).cast_mut().cast(),
         );
     }
     wait(state, "WebKitGTK.run_javascript", |state| {
-        state.script.is_some()
+        state.script.borrow().is_some()
     })?;
     state
         .script
@@ -249,15 +252,15 @@ pub(super) fn render(request: &Request) -> Result<()> {
         let settings = (api.webkit_web_view_get_settings)(view);
         (api.webkit_settings_set_enable_write_console_messages_to_stdout)(settings, 0);
         (api.webkit_settings_set_print_backgrounds)(settings, 1);
-        let mut state = Box::new(State {
+        let state = State {
             api: &api,
-            loaded: false,
-            error: None,
-            script: None,
-            snapshot: ptr::null_mut(),
-            printed: false,
-        });
-        let data = (&mut *state as *mut State<'_>).cast();
+            loaded: Cell::new(false),
+            error: RefCell::new(None),
+            script: RefCell::new(None),
+            snapshot: Cell::new(ptr::null_mut()),
+            printed: Cell::new(false),
+        };
+        let data = ptr::from_ref(&state).cast_mut().cast();
         (api.g_signal_connect_data)(
             view,
             c"load-changed".as_ptr(),
@@ -294,12 +297,12 @@ pub(super) fn render(request: &Request) -> Result<()> {
         (api.webkit_web_view_load_uri)(view, uri.as_ptr());
         // On error the helper exits, destroying the toolkit and any pending
         // callbacks together. No callback can survive into the editor process.
-        wait(&mut state, "WebKitGTK.load_uri", |state| state.loaded)?;
-        evaluate(&mut state, view, PREPARE_SCRIPT)?;
+        wait(&state, "WebKitGTK.load_uri", |state| state.loaded.get())?;
+        evaluate(&state, view, PREPARE_SCRIPT)?;
         let start = Instant::now();
         let dimensions = loop {
             let status: RenderStatus =
-                serde_json::from_str(&evaluate(&mut state, view, STATUS_SCRIPT)?)?;
+                serde_json::from_str(&evaluate(&state, view, STATUS_SCRIPT)?)?;
             if status.check()? {
                 break status;
             }
@@ -322,13 +325,14 @@ pub(super) fn render(request: &Request) -> Result<()> {
                     snapshot_finished,
                     data,
                 );
-                wait(&mut state, "WebKitGTK.get_snapshot", |state| {
-                    !state.snapshot.is_null()
+                wait(&state, "WebKitGTK.get_snapshot", |state| {
+                    !state.snapshot.get().is_null()
                 })?;
                 use std::os::unix::ffi::OsStrExt;
                 let output = CString::new(request.output.as_os_str().as_bytes())?;
-                let status = (api.cairo_surface_write_to_png)(state.snapshot, output.as_ptr());
-                (api.cairo_surface_destroy)(state.snapshot);
+                let status =
+                    (api.cairo_surface_write_to_png)(state.snapshot.get(), output.as_ptr());
+                (api.cairo_surface_destroy)(state.snapshot.get());
                 anyhow::ensure!(
                     status == 0,
                     crate::i18n::runtime::rt!(RenderFailed, "Cairo", status)
@@ -393,7 +397,7 @@ pub(super) fn render(request: &Request) -> Result<()> {
                     0,
                 );
                 (api.webkit_print_operation_print)(print);
-                wait(&mut state, "WebKitGTK.print", |state| state.printed)?;
+                wait(&state, "WebKitGTK.print", |state| state.printed.get())?;
                 (api.g_object_unref)(print);
                 (api.g_object_unref)(settings);
                 (api.g_object_unref)(setup);
